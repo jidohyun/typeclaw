@@ -63,7 +63,7 @@ export const BSK_DAEMON_PORT = 52800
 
 export const OMOWRIGHT_MODULE = `${BROWSER_ROOT}/omowright/index.js`
 
-const OMOWRIGHT_VERSION = '0.3.15'
+const OMOWRIGHT_VERSION = '0.3.18'
 const BROWSER_USE_VERSION = '0.13.11'
 const BSK_VERSION = '0.4.2'
 const BSK_RELEASES = 'https://github.com/Tencent/BrowserSkill/releases/download'
