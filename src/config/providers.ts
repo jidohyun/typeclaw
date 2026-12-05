@@ -1516,6 +1516,44 @@ export const KNOWN_PROVIDERS = {
       },
     },
   },
+  // Quotio (CLIProxyAPI), a self-hosted OpenAI-compatible gateway that serves
+  // subscription-backed OpenAI models over the Responses API with Bearer auth.
+  // A separate id from `openai` because it is a different endpoint and key, so
+  // an agent can chain it with the direct OpenAI API (e.g. quotio first, openai
+  // as the fallback). The base URL is overridable with QUOTIO_BASE_URL.
+  quotio: {
+    id: 'quotio',
+    name: 'Quotio (OpenAI-compatible gateway)',
+    baseUrl: 'https://quotio.mengmota.com/v1',
+    auth: ['api-key'],
+    apiKeyEnv: 'QUOTIO_API_KEY',
+    oauthProviderId: null,
+    models: {
+      // Cost is the OpenAI API list price, shown as an API-equivalent figure:
+      // the gateway bills by subscription, not per token.
+      'gpt-6-astra': {
+        id: 'gpt-6-astra',
+        name: 'GPT-6 Astra (Quotio)',
+        api: 'openai-responses',
+        provider: 'quotio',
+        baseUrl: 'https://quotio.mengmota.com/v1',
+        reasoning: true,
+        thinkingLevelMap: {
+          off: 'none',
+          minimal: null,
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'xhigh',
+          max: null,
+        },
+        input: ['text', 'image'],
+        cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 0 },
+        contextWindow: 400000,
+        maxTokens: 128000,
+      },
+    },
+  },
   // Inception (Mercury diffusion LLMs) official API. OpenAI-compatible
   // /v1/chat/completions with Bearer auth, so it goes through pi-ai's
   // `openai-completions` adapter with a custom baseUrl. api-key only.
@@ -1846,6 +1884,12 @@ export const KNOWN_PROVIDER_VENDORS = {
     id: 'opengateway',
     name: 'OpenGateway',
     providers: ['opengateway'],
+  },
+  // Self-hosted gateway, listed after the labs for the same reason.
+  quotio: {
+    id: 'quotio',
+    name: 'Quotio',
+    providers: ['quotio'],
   },
 } as const satisfies Record<string, KnownProviderVendor>
 

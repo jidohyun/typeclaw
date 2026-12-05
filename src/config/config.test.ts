@@ -268,6 +268,26 @@ describe('resolveModel', () => {
     expect(model.cost.input).toBeGreaterThan(0)
   })
 
+  test('a custom quotio ref uses the quotio gateway on the Responses transport', () => {
+    const model = resolveModel('quotio/gpt-6-astra-kanye')
+    expect(model).toMatchObject({
+      id: 'gpt-6-astra-kanye',
+      provider: 'quotio',
+      baseUrl: 'https://quotio.mengmota.com/v1',
+      api: 'openai-responses',
+    })
+  })
+
+  test('a chain of quotio then direct openai passes config validation', () => {
+    const parsed = configSchema.parse({
+      models: {
+        default: VALID_MODEL,
+        audit: { models: ['quotio/gpt-6-astra', 'openai/gpt-6-astra'], thinkingLevel: 'high' },
+      },
+    })
+    expect(parsed.models.audit?.refs.map(String)).toEqual(['quotio/gpt-6-astra', 'openai/gpt-6-astra'])
+  })
+
   test('synthesizes a custom model from the provider transport with safe defaults', () => {
     const model = resolveModel('openai/gpt-6-live')
     expect(model).toMatchObject({
