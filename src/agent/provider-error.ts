@@ -172,7 +172,7 @@ const OBSERVER_TTFB_TIMEOUT = /timed out before response headers/i
 // streamed Gemini response is cut off mid-chunk: the transport dropped, not the
 // request, so another ref (or a replay) can succeed.
 const TRANSPORT_FAILURE =
-  /provider[_ -]?transport[_ -]?failure|(?:websocket|ws)(?: connection)?(?:(?: was| is)? closed|.*failed)|expected 101|session expired|incomplete json segment/i
+  /provider[_ -]?transport[_ -]?failure|(?:websocket|ws)(?: connection)?(?:(?: was| is)? closed|.*failed)|expected 101|session expired|incomplete json segment|socket connection was closed unexpectedly/i
 
 // Auth failure: the provider rejected our credentials (bad/expired/missing API
 // key or token, 401/403, failed authentication). Account-wide — a different ref shares the
@@ -356,7 +356,7 @@ export function isFailoverWorthy(raw: string): boolean {
 // Provider protocol tokens — English by design (the system-token exception to
 // the multi-language rule).
 const NETWORK_OR_5XX =
-  /econnreset|econnrefused|etimedout|enetunreach|socket hang up|network.?error|connection.?(?:error|refused|reset|lost)|fetch failed|other side closed|reset before headers|http2 request did not get a response|\b(?:server_error|api_error)\b|"INTERNAL"|an error occurred while processing your request|an internal error has occurred|internal server error|bad gateway|gateway time-?out|\b(?:500|502|504)\b/i
+  /econnreset|econnrefused|etimedout|enetunreach|socket hang up|network.?error|connection.?(?:error|refused|reset|lost)|fetch failed|other side closed|socket connection was closed unexpectedly|reset before headers|http2 request did not get a response|\b(?:server_error|api_error)\b|"INTERNAL"|an error occurred while processing your request|an internal error has occurred|internal server error|bad gateway|gateway time-?out|\b(?:500|502|504)\b/i
 
 // Retry predicate for typeclaw-owned SAME-REF retry: replay the SAME model ref
 // before advancing the chain. Deliberately NARROWER than `isFailoverWorthy` —

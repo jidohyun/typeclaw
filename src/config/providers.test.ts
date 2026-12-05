@@ -385,6 +385,26 @@ describe('listKnownModelRefs', () => {
   })
 })
 
+describe('google-generative-ai thinking levels', () => {
+  // pi-ai's resolveGoogleThinkingLevel accepts only these and throws on anything
+  // else, so an escalated xhigh turn must map onto one of them.
+  test('every Gemini catalog entry maps each level to a level Google accepts', () => {
+    const accepted = new Set([null, 'minimal', 'low', 'medium', 'high'])
+    const entries = Object.values(KNOWN_PROVIDERS).flatMap((provider) => Object.values(provider.models))
+    const gemini = entries.filter((model) => model.api === 'google-generative-ai')
+    expect(gemini.length).toBeGreaterThan(0)
+    for (const model of gemini) {
+      for (const [level, mapped] of Object.entries(model.thinkingLevelMap ?? {})) {
+        expect({ model: model.id, level, accepted: accepted.has(mapped as string | null) }).toEqual({
+          model: model.id,
+          level,
+          accepted: true,
+        })
+      }
+    }
+  })
+})
+
 describe('providerForModelRef anthropic', () => {
   test('routes claude-sonnet-4-6 to anthropic', () => {
     expect(providerForModelRef('anthropic/claude-sonnet-4-6')).toBe('anthropic')

@@ -1055,6 +1055,51 @@ describe('createCronConsumer', () => {
 })
 
 describe('createCronConsumer model fallback', () => {
+  test('a job with a profile runs on the chain of that profile, not default', async () => {
+    // given: default and a named profile with different refs
+    const { writeFile } = await import('node:fs/promises')
+    const { reloadConfig, __resetConfigForTesting } = await import('@/config/config')
+    await writeFile(
+      join(root, 'typeclaw.json'),
+      JSON.stringify({
+        models: {
+          default: 'openai/gpt-5.4-nano',
+          audit: { models: ['openai/gpt-5.4', 'openai/gpt-5.4-mini'], thinkingLevel: 'high' },
+        },
+      }),
+    )
+    reloadConfig(root)
+    try {
+      const stream = createStream()
+      const refs: string[] = []
+      const consumer = createCronConsumer({
+        stream,
+        cwd: root,
+        createSessionForCron: async (job, ref) => {
+          refs.push(`${job.id}:${job.profile}:${ref}`)
+          const fail = ref === 'openai/gpt-5.4'
+          const run = async () => {
+            if (fail) throw new Error(`provider error on ${ref}`)
+          }
+          return { prompt: run, session: stubAgentSession(run) }
+        },
+        logger: silentLogger,
+      })
+      consumer.start()
+
+      // when
+      publishCron(stream, { ...promptJob('audit-job', 'sweep tickets'), profile: 'audit' })
+      await new Promise((r) => setImmediate(r))
+
+      // then: both refs of `audit` were tried in order and `default` never was
+      expect(refs).toEqual(['audit-job:audit:openai/gpt-5.4', 'audit-job:audit:openai/gpt-5.4-mini'])
+
+      consumer.stop()
+    } finally {
+      __resetConfigForTesting()
+    }
+  })
+
   test('retries with the next ref when the first model throws, and the factory receives the override', async () => {
     // given: a multi-ref default chain on disk + reloaded into the live config
     const { writeFile } = await import('node:fs/promises')

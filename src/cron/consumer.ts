@@ -239,20 +239,20 @@ async function runPrompt(
     })
     return true
   }
-  // Resolve the model fallback chain for the cron profile (cron jobs run
-  // under the `default` profile today). Single-ref configs produce a length-1
-  // chain; multi-ref configs (e.g. `"default": ["openai/...", "fireworks/..."]`)
-  // drive the retry-on-failure loop inside `runPromptOnce`.
+  // Resolve the model fallback chain for the job's profile (`default` unless
+  // the job names one). Single-ref configs produce a length-1 chain; multi-ref
+  // configs (e.g. `"default": ["openai/...", "fireworks/..."]`) drive the
+  // retry-on-failure loop inside `runPromptOnce`.
   return runUnattendedPrompt(job, (ref) => createSessionForCron(job, ref), logger)
 }
 
 export async function runUnattendedPrompt(
-  job: Pick<PromptJob, 'id' | 'prompt'>,
+  job: Pick<PromptJob, 'id' | 'prompt' | 'profile'>,
   createSession: (ref: ModelRef) => Promise<CronSession>,
   logger: CronConsumerLogger,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const refs = resolveFallbackChain(getConfig().models, undefined)
+  const refs = resolveFallbackChain(getConfig().models, job.profile)
   // Per-attempt lifecycle: every session we create gets full
   // turn-start → turn-end → session-end → dispose bracketing, regardless of
   // whether the helper chose it as the final session or disposed it as a
