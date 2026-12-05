@@ -51,6 +51,13 @@ describe('addProvider', () => {
     expect(result.ok).toBe(true)
   })
 
+  test('accepts an api_key credential for the quotio gateway', async () => {
+    const result = addProvider(root, 'quotio', { type: 'api_key', key: 'sk-quotio-test' })
+    expect(result.ok).toBe(true)
+    expect(isProviderConfigured(root, 'quotio')).toBe(true)
+    expect(Object.keys(await readSecretsProviders())).toContain('quotio')
+  })
+
   test('refuses when the provider already has an entry', () => {
     const result = addProvider(root, 'fireworks', { type: 'api_key', key: 'fw_other' })
     expect(result.ok).toBe(false)

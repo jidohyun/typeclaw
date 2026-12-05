@@ -16,6 +16,9 @@ import { providerForModelRef, type KnownModelRef, type KnownProviderId, type Mod
 export const PROVIDER_BASE_URL_ENV = {
   anthropic: 'ANTHROPIC_BASE_URL',
   openai: 'OPENAI_BASE_URL',
+  // The quotio provider's own gateway URL, so it can coexist with a direct
+  // `openai` provider (OPENAI_BASE_URL would move both).
+  quotio: 'QUOTIO_BASE_URL',
 } as const satisfies Partial<Record<KnownProviderId, string>>
 
 type OverridableProviderId = keyof typeof PROVIDER_BASE_URL_ENV

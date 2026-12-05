@@ -37,6 +37,8 @@ const PROVIDER_PROBE: Partial<Record<KnownProviderId, Probe>> = {
   // validation, because init would vouch for a key that cannot complete a single
   // request. /v1/me is the cheapest endpoint that actually 401s on a bad key.
   opengateway: { url: 'https://apis.opengateway.ai/v1/me', authHeader: 'bearer', successShape: 'json-object' },
+  // Quotio's /v1/models answers 401 without a valid client key.
+  quotio: { url: 'https://quotio.mengmota.com/v1/models', authHeader: 'bearer' },
   // inception has no probe: its /v1/models is public and returns 200 for any
   // key, so probing it would vouch for garbage.
   // exaone has no probe: the platform documents only /v1/chat/completions, and an
@@ -206,6 +208,8 @@ export const API_KEY_DASHBOARD_URL: Partial<Record<KnownProviderId, string>> = {
   moonshot: 'https://platform.moonshot.ai/console/api-keys',
   'moonshot-coding': 'https://www.kimi.com/code/console',
   opengateway: 'https://opengateway.ai/docs/reference/guides/authentication',
+  // Client keys are issued from the gateway's management panel.
+  quotio: 'https://quotio.mengmota.com/management.html',
   inception: 'https://platform.inceptionlabs.ai',
   // The overview page hosts the "Get an API Key" entry point; there is no
   // separate console host.

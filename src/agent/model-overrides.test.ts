@@ -11,6 +11,22 @@ const OPENAI_REF = 'openai/gpt-5.4-nano' as KnownModelRef
 const FIREWORKS_REF = 'fireworks/accounts/fireworks/routers/kimi-k2p6-turbo' as KnownModelRef
 
 describe('applyModelRuntimeOverrides', () => {
+  test('quotio uses its own gateway URL and QUOTIO_BASE_URL, never OPENAI_BASE_URL', () => {
+    const ref = 'quotio/gpt-6-astra' as KnownModelRef
+    const model = resolveModel(ref)
+    expect(model.baseUrl).toBe('https://quotio.mengmota.com/v1')
+    expect(applyModelRuntimeOverrides(model, ref, { OPENAI_BASE_URL: 'https://other.example/v1' }).baseUrl).toBe(
+      'https://quotio.mengmota.com/v1',
+    )
+    expect(applyModelRuntimeOverrides(model, ref, { QUOTIO_BASE_URL: 'https://gw.example/v1/' }).baseUrl).toBe(
+      'https://gw.example/v1',
+    )
+    const openai = resolveModel(OPENAI_REF)
+    expect(applyModelRuntimeOverrides(openai, OPENAI_REF, { QUOTIO_BASE_URL: 'https://gw.example/v1' }).baseUrl).toBe(
+      KNOWN_PROVIDERS.openai.baseUrl,
+    )
+  })
+
   test('overrides anthropic baseUrl when ANTHROPIC_BASE_URL is set', () => {
     const model = resolveModel(ANTHROPIC_REF)
     const result = applyModelRuntimeOverrides(model, ANTHROPIC_REF, {
