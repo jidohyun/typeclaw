@@ -357,6 +357,14 @@ describe('isFailoverWorthy', () => {
     expect(isFailoverWorthy('WebSocket closed 1000: context length exceeded')).toBe(false)
   })
 
+  test('a socket Bun closed mid-stream IS failover-worthy and retried on the same ref', () => {
+    const raw =
+      'The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()'
+    expect(isFailoverWorthy(raw)).toBe(true)
+    expect(isRetryableSameRef(raw)).toBe(true)
+    expect(isFailoverWorthy('The socket connection was closed unexpectedly: 401 unauthorized')).toBe(false)
+  })
+
   test('a truncated Gemini stream (Incomplete JSON segment) IS failover-worthy', () => {
     expect(isFailoverWorthy('Incomplete JSON segment at the end')).toBe(true)
     expect(isFailoverWorthy('Incomplete JSON segment at the end: 401 unauthorized')).toBe(false)

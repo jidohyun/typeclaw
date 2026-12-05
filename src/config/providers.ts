@@ -1651,7 +1651,8 @@ export const KNOWN_PROVIDERS = {
           low: 'low',
           medium: 'medium',
           high: 'high',
-          xhigh: 'xhigh',
+          // Gemini's thinking levels stop at high; pi-ai throws on any other value.
+          xhigh: 'high',
           max: null,
         },
         input: ['text', 'image'],
@@ -1672,7 +1673,8 @@ export const KNOWN_PROVIDERS = {
           low: 'low',
           medium: 'medium',
           high: 'high',
-          xhigh: 'xhigh',
+          // Gemini's thinking levels stop at high; pi-ai throws on any other value.
+          xhigh: 'high',
           max: null,
         },
         input: ['text', 'image'],

@@ -863,10 +863,10 @@ async function startAgentRuntime(
       await clearTodosForOrigin(cwd, cronOrigin).catch((err) =>
         console.error(`[cron] ${job.id}: clear todos failed: ${err instanceof Error ? err.message : String(err)}`),
       )
-      return createUnattendedSession(cronOrigin, refOverride)
+      return createUnattendedSession(cronOrigin, refOverride, job.profile)
     },
   })
-  async function createUnattendedSession(cronOrigin: SessionOrigin, refOverride?: ModelRef) {
+  async function createUnattendedSession(cronOrigin: SessionOrigin, refOverride?: ModelRef, profile?: string) {
     const snap = pluginRuntime.get()
     const sessionManager = SessionManager.create(cwd, sessionFactory.sessionDir())
     const sessionId = sessionManager.getSessionId()
@@ -879,6 +879,9 @@ async function startAgentRuntime(
       origin: cronOrigin,
       permissions: pluginsLoaded.permissions,
       ...(refOverride !== undefined ? { refOverride } : {}),
+      // The profile still resolves the session's thinking level when a fallback
+      // attempt pins `refOverride` to one of its refs.
+      ...(profile !== undefined ? { profile } : {}),
       ...(snap.hasAnyPluginContent
         ? {
             plugins: {

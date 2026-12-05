@@ -92,6 +92,20 @@ describe('cronFileSchema', () => {
     expect(job.payload).toEqual({ agentDir: '/agent' })
   })
 
+  test('accepts a prompt job with a model profile and rejects an empty one', () => {
+    const parsed = cronFileSchema.parse({
+      jobs: [{ id: 'audit', schedule: '30 */4 * * *', kind: 'prompt', prompt: 'x', profile: 'tickets-audit' }],
+    })
+    const job = parsed.jobs[0]
+    if (!job || job.kind !== 'prompt') throw new Error('expected a prompt job')
+    expect(job.profile).toBe('tickets-audit')
+    expect(() =>
+      cronFileSchema.parse({
+        jobs: [{ id: 'j', schedule: '* * * * *', kind: 'prompt', prompt: 'x', profile: '' }],
+      }),
+    ).toThrow()
+  })
+
   test('rejects empty-string subagent name', () => {
     expect(() =>
       cronFileSchema.parse({

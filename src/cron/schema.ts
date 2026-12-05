@@ -38,6 +38,10 @@ const baseJob = z.object({
 const promptJob = baseJob.extend({
   kind: z.literal('prompt'),
   prompt: z.string().min(1),
+  // A key of typeclaw.json `models`: the job runs on that profile's fallback
+  // chain and thinking level instead of `default`. An unknown key falls back to
+  // `default`, like every other profile lookup. Ignored when `subagent` is set.
+  profile: z.string().min(1).optional(),
   subagent: z.string().min(1).optional(),
   payload: z.unknown().optional(),
 })
