@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, rename, unlink } from 'node:fs/promises'
+import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
@@ -150,6 +150,18 @@ const principalDigest = (principal: MatchableOrigin) => digest(['principal', pri
 /** Below this much growth the journal is never rewritten; above it, once growth reaches the last snapshot's size. */
 const COMPACTION_FLOOR_BYTES = 1024 * 1024
 const READ_CHUNK_BYTES = 64 * 1024
+const RECOVERABLE_STORAGE_ERROR_CODES = new Set(['ENOSPC', 'EDQUOT'])
+function isRecoverableStorageError(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const code = (current as NodeJS.ErrnoException).code
+    if (typeof code === 'string' && RECOVERABLE_STORAGE_ERROR_CODES.has(code)) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
 const activeWriters = new Map<string, InboundJournal>()
 async function syncDirectory(path: string) {
   let fd: FileHandle
@@ -446,6 +458,7 @@ export class InboundJournal {
   private minted = new Set<string>()
   private snapshotBytes = 0
   private growthBytes = 0
+  private syncedBytes = 0
   private maintaining = false
   private compactionQueued = false
   /**
@@ -530,6 +543,151 @@ export class InboundJournal {
     )
     return result
   }
+  private canAutoRecover(): boolean {
+    return (
+      !this.initializationCancelled &&
+      !this.closing &&
+      this.frozen !== undefined &&
+      isRecoverableStorageError(this.frozen)
+    )
+  }
+  private finishRecovery() {
+    this.initialized = true
+    this.frozen = undefined
+    this.background?.setFrozen(undefined)
+  }
+  private resetLoadedState() {
+    this.sequence = 0
+    this.rows.clear()
+    this.slackMessages.clear()
+    this.notices.clear()
+    this.decisions.clear()
+    this.receipts.clear()
+    this.snapshotBytes = 0
+    this.growthBytes = 0
+    this.syncedBytes = 0
+  }
+  private async probeWritable() {
+    const fd = this.fd
+    if (!fd) throw new Error('Journal recovery has no open handle')
+    const probe = `${this.path}.${randomUUID()}.probe`
+    let created = false
+    try {
+      const handle = await open(probe, 'wx', 0o600)
+      created = true
+      try {
+        await handle.writeFile('\n')
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      await fd.sync()
+    } finally {
+      if (created) await unlink(probe).catch(() => {})
+    }
+  }
+  private async reopenAndRepairForRecovery() {
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    if (activeWriters.has(this.path) && activeWriters.get(this.path) !== this)
+      throw new Error('Inbound journal already has a writer')
+    activeWriters.set(this.path, this)
+    try {
+      await this.fd?.close()
+    } catch {
+      // Ignore close errors on a handle after a storage failure; reopen cleanly below.
+    } finally {
+      this.fd = undefined
+    }
+    await mkdir(dirname(this.path), { recursive: true })
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    await syncDirectory(dirname(dirname(this.path)))
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    this.resetLoadedState()
+    const { end, size } = await this.load()
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    if (end !== size) {
+      const repair = await open(this.path, 'r+')
+      if (this.initializationCancelled || this.closing) {
+        await repair.close()
+        throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+      }
+      try {
+        await repair.truncate(end)
+        await repair.sync()
+      } finally {
+        await repair.close()
+      }
+    }
+    this.syncedBytes = end
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    this.fd = await open(this.path, 'a+', 0o600)
+    if (this.initializationCancelled || this.closing) {
+      await this.fd.close().catch(() => {})
+      this.fd = undefined
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    }
+    await syncDirectory(dirname(this.path))
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    if (this.decisions.size > 0) {
+      // Keep both stores frozen while replaying pending mixed decisions; avoid background.withTargetLane
+      // here because runtime callers (e.g. router.route -> admit) may already hold a target lane.
+      this.background?.setFrozen(new Error('Inbound journal repair pending'))
+      for (const decision of [...this.decisions.values()].sort((a, b) => a.seq - b.seq)) {
+        if (this.initializationCancelled || this.closing)
+          throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+        await this.applyBackground(decision, true)
+      }
+    }
+  }
+  private async prepareRecovery(): Promise<boolean> {
+    if (!this.canAutoRecover()) return false
+    if (this.initialized && this.fd && this.decisions.size === 0) {
+      try {
+        const [handleStat, pathStat] = await Promise.all([this.fd.stat(), stat(this.path)])
+        const sameFile =
+          handleStat.dev === pathStat.dev &&
+          handleStat.ino === pathStat.ino &&
+          (handleStat.ino !== 0 || process.platform === 'win32')
+        if (sameFile && handleStat.size === this.syncedBytes) return true
+      } catch {
+        // Fall through to full reload-and-reopen below.
+      }
+    }
+    try {
+      await this.reopenAndRepairForRecovery()
+      return true
+    } catch (error) {
+      if (!this.initializationCancelled && !this.closing) this.fail(error)
+      throw error
+    }
+  }
+  private async runRecoverable<T>(action: (recovering: boolean) => Promise<{ value: T; wrote: boolean }>): Promise<T> {
+    const recovering = await this.prepareRecovery()
+    if (!recovering) {
+      this.assertAvailable()
+      return (await action(false)).value
+    }
+    const result = await action(true)
+    if (!result.wrote) {
+      try {
+        await this.probeWritable()
+      } catch (error) {
+        this.fail(error)
+        throw error
+      }
+    }
+    if (this.initializationCancelled || this.closing)
+      throw new Error('Inbound continuity frozen pending repair', { cause: this.frozen })
+    this.finishRecovery()
+    this.scheduleCompaction()
+    return result.value
+  }
   /** Stop startup before teardown; an operational writer remains available for durable closeout. */
   cancelInitialization() {
     if (!this.initialized) this.initializationCancelled = true
@@ -537,10 +695,19 @@ export class InboundJournal {
   initialize() {
     return (this.initializing ??= this.serialized(async () => {
       if (this.initializationCancelled) return
+      const retryingStorageFailure = isRecoverableStorageError(this.frozen)
       try {
         if (activeWriters.has(this.path) && activeWriters.get(this.path) !== this)
           throw new Error('Inbound journal already has a writer')
         activeWriters.set(this.path, this)
+        try {
+          await this.fd?.close()
+        } catch {
+          // Ignore close errors from an earlier failed startup attempt.
+        } finally {
+          this.fd = undefined
+        }
+        this.resetLoadedState()
         await mkdir(dirname(this.path), { recursive: true })
         await this.options.onDurability?.('initialization-directory-created')
         if (this.initializationCancelled) return
@@ -563,17 +730,25 @@ export class InboundJournal {
             await repair.close()
           }
         }
+        this.syncedBytes = end
         if (this.initializationCancelled) return
         this.fd = await open(this.path, 'a+', 0o600)
         if (this.initializationCancelled) return
         await syncDirectory(dirname(this.path))
         if (this.initializationCancelled) return
+        if (retryingStorageFailure && this.decisions.size === 0) {
+          await this.probeWritable()
+          if (this.initializationCancelled) return
+        }
         await this.repairInternal()
         if (this.initializationCancelled) return
         this.initialized = true
       } catch (error) {
         if (this.initializationCancelled) return
         this.fail(error)
+        if (!this.initialized && !this.closing && isRecoverableStorageError(error)) {
+          this.initializing = undefined
+        }
         throw error
       } finally {
         if (this.initializationCancelled) {
@@ -931,7 +1106,9 @@ export class InboundJournal {
       await fd.sync()
       this.options.onSync?.(performance.now() - start)
       await this.options.onDurability?.('append-synced', line)
-      this.fold(line, Buffer.byteLength(text))
+      const bytes = Buffer.byteLength(text)
+      this.fold(line, bytes)
+      this.syncedBytes += bytes
     } catch (error) {
       this.fail(error)
       throw error
@@ -1030,10 +1207,12 @@ export class InboundJournal {
     }
   }
   repair() {
-    return this.serialized(async () => {
-      this.assertAvailable()
-      await this.repairInternal()
-    })
+    return this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        if (!recovering) await this.repairInternal()
+        return { value: undefined, wrote: false }
+      }),
+    )
   }
   private async commit(
     type: string,
@@ -1041,8 +1220,9 @@ export class InboundJournal {
     backgroundChanges: BackgroundChange[],
     requestedTransitionId?: string,
     requestDigest?: string,
+    allowFrozen = false,
   ) {
-    this.assertAvailable()
+    if (!allowFrozen) this.assertAvailable()
     const transitionId = requestedTransitionId ?? randomUUID()
     const receipt = this.receipts.get(transitionId)
     if (receipt) {
@@ -1057,7 +1237,7 @@ export class InboundJournal {
         canonical([type, changes, backgroundChanges])
       )
         throw new Error('Conflicting duplicate transition identity')
-      await this.applyBackground(previous)
+      await this.applyBackground(previous, allowFrozen)
       return previous
     }
     const decision: Decision = {
@@ -1076,17 +1256,17 @@ export class InboundJournal {
       // A known background freeze rejects a mixed decision before it is durable; once written, only
       // journal repair may apply it, so a write the store cannot follow would poison every admission.
       if (!this.background) throw new Error('Mixed decision requires background store')
-      this.background.assertAvailable()
+      if (!allowFrozen) this.background.assertAvailable()
     }
     if (requestedTransitionId === undefined) this.minted.add(transitionId)
     try {
-      await this.append(decision)
+      await this.append(decision, allowFrozen)
     } catch (error) {
       this.minted.delete(transitionId)
       throw error
     }
     try {
-      await this.applyBackground(decision)
+      await this.applyBackground(decision, allowFrozen)
     } catch (error) {
       this.fail(error)
       throw error
@@ -1131,39 +1311,53 @@ export class InboundJournal {
     | { kind: 'duplicate'; inputId: string; outcome?: InboundOutcome }
   > {
     await this.initialize()
-    return this.serialized(async () => {
-      this.assertAvailable()
-      if (
-        !input.accountIdentity ||
-        !input.eventKind ||
-        typeof input.revision !== 'string' ||
-        !(input.messageId || input.receiptId)
-      )
-        throw new Error('Missing inbound continuity identity')
-      const { identity, inputId, existing } = this.existingAdmission(input)
-      if (existing)
-        return {
-          kind: 'duplicate' as const,
-          inputId: existing.inputId,
-          outcome: existing.phase === 'closed' ? copy(existing.outcome) : undefined,
+    return this.serialized(() =>
+      this.runRecoverable<
+        | { kind: 'accepted'; inputId: string; generation: number }
+        | { kind: 'duplicate'; inputId: string; outcome?: InboundOutcome }
+      >(async (recovering) => {
+        if (
+          !input.accountIdentity ||
+          !input.eventKind ||
+          typeof input.revision !== 'string' ||
+          !(input.messageId || input.receiptId)
+        )
+          throw new Error('Missing inbound continuity identity')
+        const { identity, inputId, existing } = this.existingAdmission(input)
+        if (existing)
+          return {
+            value: {
+              kind: 'duplicate' as const,
+              inputId: existing.inputId,
+              outcome: existing.phase === 'closed' ? copy(existing.outcome) : undefined,
+            },
+            wrote: false,
+          }
+        const row: OpenInboundRecord = {
+          schemaVersion: 1,
+          inputId,
+          identity,
+          generation: 1,
+          accountIdentity: input.accountIdentity,
+          target: copy(input.target),
+          principal: copy(input.principal),
+          epoch: this.epoch,
+          acceptedAt: (this.options.now ?? Date.now)(),
+          phase: 'admitted',
+          reference: { messageId: input.messageId, receiptId: input.receiptId },
+          sourceParentSessionId: input.ownerSessionId,
         }
-      const row: OpenInboundRecord = {
-        schemaVersion: 1,
-        inputId,
-        identity,
-        generation: 1,
-        accountIdentity: input.accountIdentity,
-        target: copy(input.target),
-        principal: copy(input.principal),
-        epoch: this.epoch,
-        acceptedAt: (this.options.now ?? Date.now)(),
-        phase: 'admitted',
-        reference: { messageId: input.messageId, receiptId: input.receiptId },
-        sourceParentSessionId: input.ownerSessionId,
-      }
-      await this.commit('admitted', [{ expected: { inputId, generation: 0 }, row }], [], `admit:${inputId}`)
-      return { kind: 'accepted' as const, inputId, generation: 1 }
-    })
+        await this.commit(
+          'admitted',
+          [{ expected: { inputId, generation: 0 }, row }],
+          [],
+          `admit:${inputId}`,
+          undefined,
+          recovering,
+        )
+        return { value: { kind: 'accepted' as const, inputId, generation: 1 }, wrote: true }
+      }),
+    )
   }
   get(inputId: string): InboundRecord | undefined {
     this.assertAvailable()
@@ -1244,14 +1438,14 @@ export class InboundJournal {
   ) {
     return this.changeOwner('ownership-moved', refs, owner, backgroundRefs, decisionId)
   }
-  private async repeated(transitionId: string | undefined, requestDigest: string) {
-    this.assertAvailable()
+  private async repeated(transitionId: string | undefined, requestDigest: string, allowFrozen = false) {
+    if (!allowFrozen) this.assertAvailable()
     const receipt = transitionId ? this.receipts.get(transitionId) : undefined
     const previous = transitionId ? this.decisions.get(transitionId) : undefined
     const identity = receipt ?? previous
     if (!identity) return undefined
     if (identity.requestDigest !== requestDigest) throw new Error('Conflicting duplicate transition identity')
-    if (previous) await this.applyBackground(previous)
+    if (previous) await this.applyBackground(previous, allowFrozen)
     const result = receipt
       ? copy({ inboundRefs: receipt.inboundRefs, backgroundRefs: receipt.backgroundRefs })
       : this.result(
@@ -1279,56 +1473,59 @@ export class InboundJournal {
     brefs: BackgroundObligationRef[],
     decisionId?: string,
   ) {
-    return this.serialized(async () => {
-      const requestDigest = digest([type, refs, owner, brefs])
-      const repeated = await this.repeated(decisionId, requestDigest)
-      if (repeated) return repeated
-      const rows = this.coverage(refs, owner.target)
-      const bg = await this.backgroundCoverage(brefs, owner.target, rows, owner.watchTurnId ?? null)
-      for (const row of [...rows, ...bg]) {
-        if (
-          row.transfer ||
-          (type === 'ownership-moved'
-            ? row.claim?.turnId !== owner.fromTurnId
-            : row.claim &&
-              (row.claim.turnId !== owner.turnId ||
-                row.claim.epoch !== this.epoch ||
-                row.claim.ownerSessionId !== owner.ownerSessionId)) ||
-          ('obligationId' in row && type === 'turn-claimed' && !['result-ready', 'turn-owned'].includes(row.phase))
+    return this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        const requestDigest = digest([type, refs, owner, brefs])
+        const repeated = await this.repeated(decisionId, requestDigest, recovering)
+        if (repeated) return { value: repeated, wrote: false }
+        const rows = this.coverage(refs, owner.target)
+        const bg = await this.backgroundCoverage(brefs, owner.target, rows, owner.watchTurnId ?? null)
+        for (const row of [...rows, ...bg]) {
+          if (
+            row.transfer ||
+            (type === 'ownership-moved'
+              ? row.claim?.turnId !== owner.fromTurnId
+              : row.claim &&
+                (row.claim.turnId !== owner.turnId ||
+                  row.claim.epoch !== this.epoch ||
+                  row.claim.ownerSessionId !== owner.ownerSessionId)) ||
+            ('obligationId' in row && type === 'turn-claimed' && !['result-ready', 'turn-owned'].includes(row.phase))
+          )
+            throw new Error('Invalid claim owner')
+        }
+        const next = rows.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'turn-owned' as const,
+          claim: {
+            turnId: owner.turnId,
+            ownerSessionId: owner.ownerSessionId,
+            epoch: this.epoch,
+            generation: row.generation + 1,
+          },
+        }))
+        const nextBg = bg.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'turn-owned' as const,
+          claim: {
+            turnId: owner.turnId,
+            ownerSessionId: owner.ownerSessionId,
+            epoch: this.epoch,
+            generation: row.generation + 1,
+          },
+        }))
+        await this.commit(
+          type,
+          next.map((row, i) => ({ expected: refs[i]!, row })),
+          nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
+          decisionId,
+          requestDigest,
+          recovering,
         )
-          throw new Error('Invalid claim owner')
-      }
-      const next = rows.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'turn-owned' as const,
-        claim: {
-          turnId: owner.turnId,
-          ownerSessionId: owner.ownerSessionId,
-          epoch: this.epoch,
-          generation: row.generation + 1,
-        },
-      }))
-      const nextBg = bg.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'turn-owned' as const,
-        claim: {
-          turnId: owner.turnId,
-          ownerSessionId: owner.ownerSessionId,
-          epoch: this.epoch,
-          generation: row.generation + 1,
-        },
-      }))
-      await this.commit(
-        type,
-        next.map((row, i) => ({ expected: refs[i]!, row })),
-        nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
-        decisionId,
-        requestDigest,
-      )
-      return this.result(next, nextBg)
-    })
+        return { value: this.result(next, nextBg), wrote: true }
+      }),
+    )
   }
   settle(
     refs: InboundRef[],
@@ -1337,48 +1534,53 @@ export class InboundJournal {
     target?: ChannelKey,
     lineage: string | null | typeof lifecycleCoverage = null,
   ) {
-    return this.serialized(async () => {
-      const requestDigest = digest(['outcome-decided', refs, outcome, brefs, target])
-      const repeated = await this.repeated(outcome.decisionId, requestDigest)
-      if (repeated) return repeated
-      const first = this.rows.get(refs[0]?.inputId ?? '')
-      if (first?.phase === 'closed') throw new Error('Invalid inbound coverage')
-      const destination =
-        target ?? first?.target ?? (brefs[0] ? (await this.background?.get(brefs[0].obligationId))?.target : undefined)
-      if (!destination) {
-        if (!refs.length && !brefs.length) return this.result([], [])
-        throw new Error('Missing outcome target')
-      }
-      const rows = this.coverage(refs, destination)
-      const bg = await this.backgroundCoverage(
-        brefs,
-        destination,
-        rows,
-        lineage === lifecycleCoverage ? undefined : lineage,
-      )
-      const next = rows.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'closed' as const,
-        outcome,
-        claim: undefined,
-      }))
-      const nextBg = bg.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'closed' as const,
-        outcome,
-        claim: undefined,
-      }))
-      await this.commit(
-        'outcome-decided',
-        next.map((row, i) => ({ expected: refs[i]!, row })),
-        nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
-        outcome.decisionId,
-        requestDigest,
-      )
-      return this.result(next, nextBg)
-    })
+    return this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        const requestDigest = digest(['outcome-decided', refs, outcome, brefs, target])
+        const repeated = await this.repeated(outcome.decisionId, requestDigest, recovering)
+        if (repeated) return { value: repeated, wrote: false }
+        const first = this.rows.get(refs[0]?.inputId ?? '')
+        if (first?.phase === 'closed') throw new Error('Invalid inbound coverage')
+        const destination =
+          target ??
+          first?.target ??
+          (brefs[0] ? (await this.background?.get(brefs[0].obligationId))?.target : undefined)
+        if (!destination) {
+          if (!refs.length && !brefs.length) return { value: this.result([], []), wrote: false }
+          throw new Error('Missing outcome target')
+        }
+        const rows = this.coverage(refs, destination)
+        const bg = await this.backgroundCoverage(
+          brefs,
+          destination,
+          rows,
+          lineage === lifecycleCoverage ? undefined : lineage,
+        )
+        const next = rows.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'closed' as const,
+          outcome,
+          claim: undefined,
+        }))
+        const nextBg = bg.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'closed' as const,
+          outcome,
+          claim: undefined,
+        }))
+        await this.commit(
+          'outcome-decided',
+          next.map((row, i) => ({ expected: refs[i]!, row })),
+          nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
+          outcome.decisionId,
+          requestDigest,
+          recovering,
+        )
+        return { value: this.result(next, nextBg), wrote: true }
+      }),
+    )
   }
   /**
    * Freezes a notice over owed coverage. `cause` picks the template: `restart` (the default) is the
@@ -1392,86 +1594,89 @@ export class InboundJournal {
     ownerSessionId?: string,
     cause: RecoveryNoticeCause = 'restart',
   ) {
-    return this.serialized(async () => {
-      this.assertAvailable()
-      // Restart keeps the pre-cause request digest so earlier preparation receipts still match.
-      const requestDigest = digest(
-        cause === 'restart'
-          ? ['notice-prepared', refs, target, brefs, ownerSessionId]
-          : ['notice-prepared', refs, target, brefs, ownerSessionId, cause],
-      )
-      const transitionId = `prepare:${digest(['inbound-transfer', refs, brefs])}`
-      const prior = this.decisions.get(transitionId)
-      const receipt = this.receipts.get(transitionId)
-      if (prior || receipt) {
-        if ((prior ?? receipt)!.requestDigest !== requestDigest)
-          throw new Error('Conflicting duplicate notice preparation')
-        const transfer =
-          prior?.changes[0]?.row.transfer ?? this.frozenNotice(this.rows.get(receipt!.inboundRefs[0]!.inputId))
-        if (!transfer || channelKeyId(transfer.target) !== channelKeyId(target))
-          throw new Error('Conflicting duplicate notice preparation')
-        return copy(transfer)
-      }
-      const rows = this.coverage(refs, target)
-      const bg = await this.backgroundCoverage(brefs, target, rows)
-      if (!rows.length) throw new Error('Inbound notice requires inbound coverage')
-      if ([...rows, ...bg].some((row) => canonical(row.principal) !== canonical(rows[0]!.principal)))
-        throw new Error('Notice coverage must be partitioned by principal')
-      if ([...rows, ...bg].some((row) => row.transfer)) throw new Error('Already transferred coverage')
-      const transferId = digest(['inbound-transfer', refs, brefs])
-      const parents = rows.map((row) => row.claim?.ownerSessionId ?? ownerSessionId ?? row.sourceParentSessionId)
-      // A covered child must share the notice's stop authority, not only its destination.
-      const backgroundParents = bg.map((row) => row.claim?.ownerSessionId ?? ownerSessionId ?? row.parentSessionId)
-      if (new Set([...parents, ...backgroundParents]).size !== 1)
-        throw new Error('Notice coverage must be partitioned by owner')
-      const transfer = createRecoveryNotice({
-        target,
-        accountIdentity: rows[0]!.accountIdentity,
-        principal: rows[0]!.principal,
-        transferId,
-        recoveryGeneration: transferId,
-        sourceParentSessionId: parents[0],
-        cause,
-        covers: [
-          ...refs.map((r, i) => ({
-            store: 'inbound' as const,
-            id: r.inputId,
-            generation: r.generation + 1,
-            ...(parents[i] ? { parentSessionId: parents[i] } : {}),
-          })),
-          ...brefs.map((r, i) => ({
-            store: 'background' as const,
-            id: r.obligationId,
-            generation: r.generation + 1,
-            parentSessionId: bg[i]!.parentSessionId,
-          })),
-        ],
-      })
-      const next = rows.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'notice-prepared' as const,
-        transfer,
-        claim: undefined,
-      }))
-      const nextBg = bg.map((row) => ({
-        ...row,
-        generation: row.generation + 1,
-        phase: 'notice-prepared' as const,
-        transfer,
-        claim: undefined,
-      }))
-      await this.commit(
-        'notice-prepared',
-        next.map((row, i) => ({ expected: refs[i]!, row })),
-        nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
-        `prepare:${transferId}`,
-        requestDigest,
-      )
-      return transfer
-    })
+    return this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        // Restart keeps the pre-cause request digest so earlier preparation receipts still match.
+        const requestDigest = digest(
+          cause === 'restart'
+            ? ['notice-prepared', refs, target, brefs, ownerSessionId]
+            : ['notice-prepared', refs, target, brefs, ownerSessionId, cause],
+        )
+        const transitionId = `prepare:${digest(['inbound-transfer', refs, brefs])}`
+        const prior = this.decisions.get(transitionId)
+        const receipt = this.receipts.get(transitionId)
+        if (prior || receipt) {
+          if ((prior ?? receipt)!.requestDigest !== requestDigest)
+            throw new Error('Conflicting duplicate notice preparation')
+          const transfer =
+            prior?.changes[0]?.row.transfer ?? this.frozenNotice(this.rows.get(receipt!.inboundRefs[0]!.inputId))
+          if (!transfer || channelKeyId(transfer.target) !== channelKeyId(target))
+            throw new Error('Conflicting duplicate notice preparation')
+          return { value: copy(transfer), wrote: false }
+        }
+        const rows = this.coverage(refs, target)
+        const bg = await this.backgroundCoverage(brefs, target, rows)
+        if (!rows.length) throw new Error('Inbound notice requires inbound coverage')
+        if ([...rows, ...bg].some((row) => canonical(row.principal) !== canonical(rows[0]!.principal)))
+          throw new Error('Notice coverage must be partitioned by principal')
+        if ([...rows, ...bg].some((row) => row.transfer)) throw new Error('Already transferred coverage')
+        const transferId = digest(['inbound-transfer', refs, brefs])
+        const parents = rows.map((row) => row.claim?.ownerSessionId ?? ownerSessionId ?? row.sourceParentSessionId)
+        // A covered child must share the notice's stop authority, not only its destination.
+        const backgroundParents = bg.map((row) => row.claim?.ownerSessionId ?? ownerSessionId ?? row.parentSessionId)
+        if (new Set([...parents, ...backgroundParents]).size !== 1)
+          throw new Error('Notice coverage must be partitioned by owner')
+        const transfer = createRecoveryNotice({
+          target,
+          accountIdentity: rows[0]!.accountIdentity,
+          principal: rows[0]!.principal,
+          transferId,
+          recoveryGeneration: transferId,
+          sourceParentSessionId: parents[0],
+          cause,
+          covers: [
+            ...refs.map((r, i) => ({
+              store: 'inbound' as const,
+              id: r.inputId,
+              generation: r.generation + 1,
+              ...(parents[i] ? { parentSessionId: parents[i] } : {}),
+            })),
+            ...brefs.map((r, i) => ({
+              store: 'background' as const,
+              id: r.obligationId,
+              generation: r.generation + 1,
+              parentSessionId: bg[i]!.parentSessionId,
+            })),
+          ],
+        })
+        const next = rows.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'notice-prepared' as const,
+          transfer,
+          claim: undefined,
+        }))
+        const nextBg = bg.map((row) => ({
+          ...row,
+          generation: row.generation + 1,
+          phase: 'notice-prepared' as const,
+          transfer,
+          claim: undefined,
+        }))
+        await this.commit(
+          'notice-prepared',
+          next.map((row, i) => ({ expected: refs[i]!, row })),
+          nextBg.map((row, i) => ({ expected: brefs[i]!, row })),
+          `prepare:${transferId}`,
+          requestDigest,
+          recovering,
+        )
+        return { value: transfer, wrote: true }
+      }),
+    )
   }
   async importPrepared(outbox: RecoveryOutbox, transfer: RecoveryRecord) {
+    if (this.canAutoRecover()) await this.repair()
     this.assertAvailable()
     parseRecoveryRecord(transfer)
     for (const cover of transfer.covers.filter((c) => c.store === 'inbound')) {
@@ -1480,28 +1685,34 @@ export class InboundJournal {
         throw new Error('Prepared frozen payload mismatch')
     }
     const imported = await outbox.import(transfer)
-    await this.serialized(async () => {
-      this.assertAvailable()
-      const rows = transfer.covers.filter((c) => c.store === 'inbound').map((c) => this.rows.get(c.id))
-      if (rows.some((row) => this.frozenNotice(row)?.deliveryId !== transfer.deliveryId))
-        throw new Error('Prepared transfer mismatch')
-      for (const c of transfer.covers.filter((c) => c.store === 'background')) {
-        const row = await this.background?.ownNotice(c.id, c.generation, transfer.deliveryId)
-        if (!row && imported.state !== 'delivered' && imported.state !== 'suppressed')
-          throw new Error('Background notice ownership conflict')
-      }
-      const pending = rows.filter((row): row is OpenInboundRecord => !!row && row.phase === 'notice-prepared')
-      if (pending.length)
-        await this.commit(
-          'notice-owned',
-          pending.map((row) => ({
-            expected: { inputId: row.inputId, generation: row.generation },
-            row: { ...row, phase: 'notice-owned' },
-          })),
-          [],
-          `owned:${transfer.transferId}`,
-        )
-    })
+    await this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        const rows = transfer.covers.filter((c) => c.store === 'inbound').map((c) => this.rows.get(c.id))
+        if (rows.some((row) => this.frozenNotice(row)?.deliveryId !== transfer.deliveryId))
+          throw new Error('Prepared transfer mismatch')
+        for (const c of transfer.covers.filter((c) => c.store === 'background')) {
+          const row = await this.background?.ownNotice(c.id, c.generation, transfer.deliveryId)
+          if (!row && imported.state !== 'delivered' && imported.state !== 'suppressed')
+            throw new Error('Background notice ownership conflict')
+        }
+        const pending = rows.filter((row): row is OpenInboundRecord => !!row && row.phase === 'notice-prepared')
+        if (pending.length) {
+          await this.commit(
+            'notice-owned',
+            pending.map((row) => ({
+              expected: { inputId: row.inputId, generation: row.generation },
+              row: { ...row, phase: 'notice-owned' },
+            })),
+            [],
+            `owned:${transfer.transferId}`,
+            undefined,
+            recovering,
+          )
+          return { value: undefined, wrote: true }
+        }
+        return { value: undefined, wrote: false }
+      }),
+    )
     await this.acknowledgeNotice(imported)
     return imported
   }
@@ -1516,6 +1727,7 @@ export class InboundJournal {
   // replayable. Never turn a withdrawn synthetic verdict into a recovery notice.
   async reconcileWatchAdmissions(pendingMessageIds: ReadonlySet<string>) {
     await this.initialize()
+    if (this.canAutoRecover()) await this.repair()
     this.assertAvailable()
     for (const row of this.rows.values()) {
       if (
@@ -1540,6 +1752,7 @@ export class InboundJournal {
    */
   async importOldEpoch(outbox: RecoveryOutbox) {
     await this.initialize()
+    if (this.canAutoRecover()) await this.repair()
     this.assertAvailable()
     const background = this.background
     const issued = new Map<string, { target: ChannelKey; inputIds: string[] }>()
@@ -1649,6 +1862,7 @@ export class InboundJournal {
     return this.closeNotice(record, { kind: 'intentionally-suppressed', ...decision, deliveryId: record.deliveryId })
   }
   private async closeNotice(record: RecoveryRecord, outcome: InboundOutcome) {
+    if (this.canAutoRecover()) await this.repair()
     this.assertAvailable()
     parseRecoveryRecord(record)
     const refs: InboundRef[] = []
@@ -1700,15 +1914,20 @@ export class InboundJournal {
     })
   }
   compact() {
-    return this.serialized(() => this.compactInternal())
+    return this.serialized(() =>
+      this.runRecoverable(async (recovering) => {
+        await this.compactInternal(recovering)
+        return { value: undefined, wrote: true }
+      }),
+    )
   }
   /**
    * Rewrites the journal as one compact snapshot of the already-normalized state: temp sync, close the
    * old handle, replace, directory sync, reopen. Any failure freezes the writer; it never appends
    * through a handle to an unlinked file.
    */
-  private async compactInternal() {
-    this.assertAvailable()
+  private async compactInternal(allowFrozen = false) {
+    if (!allowFrozen) this.assertAvailable()
     // The writer stall starts here, before the snapshot is materialized and written.
     await this.options.onDurability?.('compaction-started')
     const snapshot = this.snapshot()
@@ -1739,6 +1958,7 @@ export class InboundJournal {
       this.swapping = false
       this.sequence = snapshot.seq
       this.snapshotBytes = Buffer.byteLength(text)
+      this.syncedBytes = this.snapshotBytes
       this.growthBytes = 0
       await this.options.onDurability?.('reopened', snapshot)
     } catch (error) {

@@ -2229,10 +2229,12 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
   const now = options.now ?? Date.now
   const backgroundObligations = options.backgroundObligations ?? new BackgroundObligationStore(options.agentDir)
   const inboundJournal = options.inboundJournal ?? new InboundJournal(options.agentDir, { backgroundObligations })
-  const ready = inboundJournal.initialize()
+  const ready = () => inboundJournal.initialize()
   const recoveryOutbox =
     options.recoveryOutbox ?? new RecoveryOutbox(options.agentDir, { epoch: backgroundObligations.epoch })
-  void ready.catch((error) => logger.error(`[channels] inbound journal initialization failed: ${describeError(error)}`))
+  void ready().catch((error) =>
+    logger.error(`[channels] inbound journal initialization failed: ${describeError(error)}`),
+  )
   let ensureLiveTimeoutMs = options.ensureLiveTimeoutMs ?? ENSURE_LIVE_TIMEOUT_MS
   const handoffRetryRetentionMs = options.handoffRetryRetentionMs ?? RELOAD_HANDOFF_RETENTION_MS
   const handoffRetryItemLimit = options.handoffRetryItemLimit ?? MAX_PENDING_RELOAD_HANDOFF_ITEMS_PER_KEY
@@ -2733,7 +2735,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     inputIds: readonly string[],
     backgroundIds: readonly string[],
   ): Promise<void> => {
-    await ready
+    await ready()
     inboundJournal.assertAvailable()
     const handled = new Set<string>()
     const resume = async (
@@ -2781,7 +2783,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     ownerSessionId?: string,
     lineage?: string | null,
   ): Promise<void> => {
-    await ready
+    await ready()
     inboundJournal.assertAvailable()
     await resumePreparedTransfersInLane(target, inputIds, backgroundIds)
     // Frozen notices retain the admission's principal, including its original author,
@@ -2970,7 +2972,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
   // fresh-account successor never inherits it. Whatever the bounds refuse is
   // transferred the same way under its original principal.
   const retainLiveWorkInLane = async (live: LiveSession): Promise<boolean> => {
-    await ready
+    await ready()
     inboundJournal.assertAvailable()
     await transferMismatchedAccountCoverageInLane(live)
     // A previous refused handoff may already have frozen otherwise deferred debt.
@@ -5292,7 +5294,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       const current = pendingReloadHandoffs.get(keyId)
       if (!isStoppableReloadHandoff(current)) return undefined
       try {
-        await ready
+        await ready()
         inboundJournal.assertAvailable()
         await withdrawStoppedWorkInLane(
           current.key,
@@ -5728,7 +5730,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
         const consume = async () => {
           if (live.destroyed || live.pendingTeardown) return undefined
           if (live.promptQueue.length === 0 && live.pendingSystemReminders.length === 0) return undefined
-          await ready
+          await ready()
           await transferMismatchedAccountCoverageInLane(live)
           await resumePreparedTransfersInLane(
             live.key,
@@ -5831,7 +5833,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
           const fresh = batchCount > 0 || queued.some((r) => eligible.has(r) && r.kind === 'wakeup')
           const carried = fresh ? undefined : queued.find((r) => r.backgroundRetry)?.backgroundRetry
           const turnId = fresh ? randomUUID() : (carried?.turnId ?? live.backgroundTurnId)
-          await ready
+          await ready()
           inboundJournal.assertAvailable()
           const inboundRetry = fresh ? undefined : queued.find((r) => r.inboundRetry)?.inboundRetry
           const inputIds = live.promptQueue
@@ -7121,7 +7123,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       if (commandResult.kind !== 'not-command') return { kind: 'control' }
     }
     const generation = liveGeneration
-    await ready.catch(() => undefined)
+    await ready().catch(() => undefined)
     const accountIdentity = event.accountIdentity ?? (await getRecoveryAccountIdentity(event.adapter, event.workspace))
     if (event.watch && !accountIdentity) throw new Error('Watch channel account is not ready')
     // The early duplicate lookup and the in-lane admit share this identity and
@@ -7270,7 +7272,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       return { kind: 'observed' }
     }
 
-    await ready
+    await ready()
     if (!accountIdentity) {
       logger.warn(
         `[channels] ${live.keyId}: authenticated account is not ready; admitting as unbound so the message is not dropped`,
@@ -8155,7 +8157,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       (sourceLive.promptInFlight || sourceLive.inboundCoverage.length > 0 || sourceLive.backgroundCoverage.length > 0)
     ) {
       try {
-        await ready
+        await ready()
         inboundJournal.assertAvailable()
       } catch (error) {
         return { ok: false, error: `continuity persistence unavailable: ${describeError(error)}`, code: 'transient' }
@@ -8320,7 +8322,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       (live.promptInFlight || live.inboundCoverage.length > 0 || live.backgroundCoverage.length > 0)
     if (dependentLiveSend) {
       try {
-        await ready
+        await ready()
         inboundJournal.assertAvailable()
       } catch (error) {
         return { ok: false, error: `continuity persistence unavailable: ${describeError(error)}` }
@@ -9964,7 +9966,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       }
     }
     return backgroundObligations.withTargetLane(args.key, async () => {
-      await ready
+      await ready()
       inboundJournal.assertAvailable()
       const row = await backgroundObligations.accept({
         ...args,
@@ -9986,7 +9988,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     const row = await backgroundObligations.get(ref.obligationId)
     if (!row) throw new Error('Missing background launch obligation')
     await backgroundObligations.withTargetLane(row.target, async () => {
-      await ready
+      await ready()
       inboundJournal.assertAvailable()
       const current = await backgroundObligations.get(ref.obligationId)
       if (!current || current.phase === 'closed') return
@@ -10010,7 +10012,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     )
     if (!live) return
     await backgroundObligations.withTargetLane(live.key, async () => {
-      await ready
+      await ready()
       inboundJournal.assertAvailable()
       if (live.destroyed) return
       const source =
@@ -10070,7 +10072,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     )
     if (!live || live.key.adapter !== adapter) return undefined
     return backgroundObligations.withTargetLane(live.key, async () => {
-      await ready
+      await ready()
       inboundJournal.assertAvailable()
       return activeTurnAccountIdentity(live) ?? currentAccountIdentityFor(live.key)
     })
@@ -10084,7 +10086,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     )
     if (!live) return []
     return backgroundObligations.withTargetLane(live.key, async () => {
-      await ready
+      await ready()
       if (live.destroyed) return []
       const refs = inboundJournal.resolve(live.inboundCoverage)
       return refs.filter((ref) => isClaimedByCurrentTurn(live, inboundJournal.get(ref.inputId)))
@@ -10242,7 +10244,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     const existing = await backgroundObligations.lookup(args.parentSessionId, args.taskId)
     const row = existing
       ? await backgroundObligations.withTargetLane(existing.target, async () => {
-          await ready
+          await ready()
           inboundJournal.assertAvailable()
           return backgroundObligations.resultReady(existing.obligationId)
         })
@@ -10252,7 +10254,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       live: LiveSession,
     ): Promise<{ kind: 'delivered'; keyId: string } | { kind: 'no-live-session' }> =>
       backgroundObligations.withTargetLane(live.key, async () => {
-        await ready
+        await ready()
         inboundJournal.assertAvailable()
         const current = row ? await backgroundObligations.get(row.obligationId) : undefined
         if (row && (!current || current.phase === 'closed' || current.transfer)) return { kind: 'no-live-session' }
@@ -10291,7 +10293,7 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     if (row) {
       const keyId = channelKeyId(row.target)
       const queued = await backgroundObligations.withTargetLane(row.target, async () => {
-        await ready
+        await ready()
         inboundJournal.assertAvailable()
         const current = await backgroundObligations.get(row.obligationId)
         const pending = pendingReloadHandoffs.get(keyId)
