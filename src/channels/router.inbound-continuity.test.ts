@@ -56,7 +56,12 @@ const event: InboundMessage = {
   ts: 1000,
 }
 
-async function fixture(options: { failAdmission?: boolean; handoffRetryItemLimit?: number } = {}) {
+async function fixture(
+  options: {
+    failAdmission?: boolean | (() => Error | undefined)
+    handoffRetryItemLimit?: number
+  } = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), 'typeclaw-inbound-behavior-'))
   await writeFile(
     join(dir, 'typeclaw.json'),
@@ -75,8 +80,14 @@ async function fixture(options: { failAdmission?: boolean; handoffRetryItemLimit
         typeof record === 'object' &&
         'type' in record &&
         record.type === 'admitted'
-      )
+      ) {
+        if (typeof options.failAdmission === 'function') {
+          const error = options.failAdmission()
+          if (error) throw error
+          return
+        }
         throw new Error('controlled admission durability failure')
+      }
     },
   })
   await journal.initialize()
@@ -143,6 +154,7 @@ async function fixture(options: { failAdmission?: boolean; handoffRetryItemLimit
   return {
     router,
     journal,
+    background,
     outbox,
     counters,
     cleanup: async () => {
@@ -2718,3 +2730,34 @@ for (const decision of ['notice-owned', 'outcome-decided'] as const) {
     }
   })
 }
+
+test('transient ENOSPC during inbound admission freezes router continuity and auto-recovers on next inbound', async () => {
+  let diskFull = true
+  const state = await fixture({
+    failAdmission: () =>
+      diskFull ? Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) : undefined,
+  })
+  try {
+    await expect(state.router.route({ ...event, externalMessageId: 'enospc-1' })).rejects.toMatchObject({
+      code: 'ENOSPC',
+    })
+    expect(state.journal.health().available).toBe(false)
+    expect(() => state.background.assertAvailable()).toThrow('frozen')
+
+    // While ENOSPC persists, subsequent inbounds stay frozen and surface the real error.
+    await expect(state.router.route({ ...event, externalMessageId: 'enospc-2' })).rejects.toMatchObject({
+      code: 'ENOSPC',
+    })
+    expect(state.journal.health().available).toBe(false)
+
+    // Once disk space is restored, the next inbound auto-recovers, clears frozen, and processes normally.
+    diskFull = false
+    const recovered = await state.router.route({ ...event, externalMessageId: 'enospc-3' })
+    expect(recovered.kind).toBe('accepted')
+    expect(state.journal.health().available).toBe(true)
+    expect(() => state.background.assertAvailable()).not.toThrow()
+    expect(state.counters.publications).toBe(1)
+  } finally {
+    await state.cleanup()
+  }
+})

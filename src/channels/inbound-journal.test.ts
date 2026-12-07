@@ -1699,3 +1699,295 @@ test('a compaction swap keeps reads and dependents available, holds writes until
   expect(JSON.parse(lines[0]!)).toMatchObject({ schemaVersion: 2, type: 'snapshot' })
   await journal.close()
 })
+
+function storageError(code: 'ENOSPC' | 'EDQUOT' | 'EIO'): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: simulated storage failure`), { code })
+}
+
+test('transient ENOSPC write failure freezes continuity, surfaces persistent ENOSPC, and auto-recovers once space returns', async () => {
+  const dir = await directory()
+  const script = join(dir, 'enospc-write-recovery.ts')
+  await writeFile(
+    script,
+    `import { open, stat } from 'node:fs/promises';
+    import assert from 'node:assert/strict';
+    import { InboundJournal } from ${JSON.stringify(import.meta.resolve('./inbound-journal.ts'))};
+    import { BackgroundObligationStore } from ${JSON.stringify(import.meta.resolve('./background-obligations.ts'))};
+
+    const probe = await open(${JSON.stringify(join(dir, 'probe'))}, 'w');
+    const prototype = Object.getPrototypeOf(probe);
+    const originalWriteFile = prototype.writeFile;
+    await probe.close();
+
+    let mode: 'ok' | 'enospc-zero' | 'enospc-torn' = 'ok';
+    const bg = new BackgroundObligationStore(${JSON.stringify(dir)}, { epoch: 'one' });
+    const journal = new InboundJournal(${JSON.stringify(dir)}, { backgroundObligations: bg });
+    const baseInput = ${JSON.stringify(input)};
+
+    prototype.writeFile = async function (data, options) {
+      const metadata = await this.stat();
+      const targetStat = await stat(journal.path).catch(() => undefined);
+      if (mode !== 'ok' && targetStat && metadata.isFile() && metadata.ino === targetStat.ino) {
+        if (mode === 'enospc-torn') {
+          await originalWriteFile.call(this, '{"schemaVersion":1,"seq":999,"torn":true', options);
+        }
+        const error = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+        throw error;
+      }
+      return originalWriteFile.call(this, data, options);
+    };
+
+    try {
+      const m0 = await journal.admit({ ...baseInput, messageId: 'm0' });
+      assert.equal(m0.kind, 'accepted');
+
+      // 1. 0-byte ENOSPC freezes journal and dependent background store.
+      mode = 'enospc-zero';
+      await assert.rejects(journal.admit({ ...baseInput, messageId: 'm1' }), { code: 'ENOSPC' });
+      assert.equal(journal.health().available, false);
+      assert.equal((journal.health().error as NodeJS.ErrnoException)?.code, 'ENOSPC');
+      assert.throws(() => journal.list(), /frozen/);
+      await assert.rejects(
+        bg.accept({ taskId: 'blocked', parentSessionId: 'p', accountIdentity: 'bot', target: baseInput.target, principal: baseInput.principal }),
+        /frozen/,
+      );
+
+      // 2. While disk is still full, a subsequent inbound remains frozen and surfaces ENOSPC.
+      await assert.rejects(journal.admit({ ...baseInput, messageId: 'm2' }), { code: 'ENOSPC' });
+      assert.equal(journal.health().available, false);
+      assert.throws(() => bg.assertAvailable(), /frozen/);
+
+      // 3. Space returns: next inbound auto-recovers, clears frozen, and processes normally.
+      mode = 'ok';
+      const m2 = await journal.admit({ ...baseInput, messageId: 'm2' });
+      assert.equal(m2.kind, 'accepted');
+      assert.equal(journal.health().available, true);
+      assert.equal(journal.health().error, undefined);
+      assert.doesNotThrow(() => bg.assertAvailable());
+      const m1Retry = await journal.admit({ ...baseInput, messageId: 'm1' });
+      assert.equal(m1Retry.kind, 'accepted');
+      const m0Dup = await journal.admit({ ...baseInput, messageId: 'm0' });
+      assert.equal(m0Dup.kind, 'duplicate');
+
+      // 4. Torn partial write + ENOSPC truncates cleanly and auto-recovers once space returns.
+      mode = 'enospc-torn';
+      await assert.rejects(journal.admit({ ...baseInput, messageId: 'm3' }), { code: 'ENOSPC' });
+      assert.equal(journal.health().available, false);
+      assert.throws(() => journal.list(), /frozen/);
+
+      mode = 'ok';
+      const m4 = await journal.admit({ ...baseInput, messageId: 'm4' });
+      assert.equal(m4.kind, 'accepted');
+      assert.equal(journal.health().available, true);
+      assert.doesNotThrow(() => bg.assertAvailable());
+      await journal.close();
+
+      // 5. Fresh reopen proves zero corruption and exact continuity across both recoveries.
+      const boot = new InboundJournal(${JSON.stringify(dir)}, { epoch: 'two' });
+      await boot.initialize();
+      const messageIds = boot.list().map((row) => row.reference?.messageId).sort();
+      assert.deepEqual(messageIds, ['m0', 'm1', 'm2', 'm4']);
+      await boot.close();
+      console.log(JSON.stringify({ ok: true, messageIds }));
+    } finally {
+      prototype.writeFile = originalWriteFile;
+      await journal.close();
+    }`,
+  )
+  const child = Bun.spawn([process.execPath, script], { stdout: 'pipe', stderr: 'pipe' })
+  const stdout = await new Response(child.stdout).text()
+  const stderr = await new Response(child.stderr).text()
+  expect(await child.exited).toBe(0)
+  expect(stderr).toBe('')
+  expect(JSON.parse(stdout)).toEqual({ ok: true, messageIds: ['m0', 'm1', 'm2', 'm4'] })
+})
+
+test('transient ENOSPC/EDQUOT after full line written reloads committed row and auto-recovers without sequence corruption', async () => {
+  for (const code of ['ENOSPC', 'EDQUOT'] as const) {
+    const dir = await directory()
+    let failWrite = false
+    const bg = new BackgroundObligationStore(dir, { epoch: 'one' })
+    const journal = new InboundJournal(dir, {
+      backgroundObligations: bg,
+      onDurability(phase) {
+        if (failWrite && phase === 'append-written') throw storageError(code)
+      },
+    })
+    const m0 = await journal.admit({ ...input, messageId: 'm0' })
+    expect(m0.kind).toBe('accepted')
+
+    failWrite = true
+    await expect(journal.admit({ ...input, messageId: 'm1' })).rejects.toMatchObject({ code })
+    expect(journal.health().available).toBe(false)
+    expect(() => journal.list()).toThrow('frozen')
+    expect(() => bg.assertAvailable()).toThrow('frozen')
+
+    // Clearing the injected failure lets the retry of m1 reload the durable line as duplicate and unfreeze.
+    failWrite = false
+    const m1Retry = await journal.admit({ ...input, messageId: 'm1' })
+    expect(m1Retry.kind).toBe('duplicate')
+    expect(journal.health().available).toBe(true)
+    expect(() => bg.assertAvailable()).not.toThrow()
+
+    const m2 = await journal.admit({ ...input, messageId: 'm2' })
+    expect(m2.kind).toBe('accepted')
+    await journal.close()
+
+    const boot = new InboundJournal(dir, { epoch: 'two' })
+    await boot.initialize()
+    expect(
+      boot
+        .list()
+        .map((row) => row.reference?.messageId)
+        .sort(),
+    ).toEqual(['m0', 'm1', 'm2'])
+    await boot.close()
+  }
+})
+
+test('transient ENOSPC during mixed background apply replays pending decision in-lane without deadlock', async () => {
+  const dir = await directory()
+  let failBgWrite = false
+  const bg = new BackgroundObligationStore(dir, {
+    epoch: 'one',
+    onDurability(phase) {
+      if (failBgWrite && phase === 'temp-synced') throw storageError('ENOSPC')
+    },
+  })
+  const journal = new InboundJournal(dir, { backgroundObligations: bg })
+  const m1 = await journal.admit({ ...input, messageId: 'm1' })
+  if (m1.kind !== 'accepted') throw new Error('Expected accepted admission')
+  const child = await bg.accept({
+    taskId: 'child-enospc',
+    parentSessionId: 'parent',
+    accountIdentity: 'bot',
+    target,
+    principal,
+  })
+  failBgWrite = true
+  await expect(
+    bg.withTargetLane(target, () =>
+      journal.settle(
+        [{ inputId: m1.inputId, generation: m1.generation }],
+        { kind: 'intentionally-suppressed', decisionId: 'stop-enospc' },
+        [{ obligationId: child.obligationId, generation: child.generation }],
+        target,
+      ),
+    ),
+  ).rejects.toMatchObject({ code: 'ENOSPC' })
+  expect(journal.health().available).toBe(false)
+  expect(() => bg.assertAvailable()).toThrow('frozen')
+  expect((await bg.get(child.obligationId))?.phase).toBe('accepted')
+
+  failBgWrite = false
+  // Run the recovering inbound inside the same target lane to prove recovery never deadlocks on withTargetLane.
+  const m2 = await bg.withTargetLane(target, () => journal.admit({ ...input, messageId: 'm2' }))
+  expect(m2.kind).toBe('accepted')
+  expect(journal.health().available).toBe(true)
+  expect(() => bg.assertAvailable()).not.toThrow()
+  expect(closedRow(journal.get(m1.inputId)).outcome.decisionId).toBe('stop-enospc')
+  expect((await bg.get(child.obligationId))?.outcome?.decisionId).toBe('stop-enospc')
+  await journal.close()
+
+  const bootBg = new BackgroundObligationStore(dir, { epoch: 'two' })
+  const boot = new InboundJournal(dir, { backgroundObligations: bootBg })
+  await boot.initialize()
+  expect(closedRow(boot.get(m1.inputId)).outcome.decisionId).toBe('stop-enospc')
+  expect(openRow(boot.get(m2.inputId)).reference?.messageId).toBe('m2')
+  expect(
+    (await bootBg.get(child.obligationId))?.applications.filter((r) => r.transitionId === 'stop-enospc'),
+  ).toHaveLength(1)
+  await boot.close()
+})
+
+test('transient ENOSPC during compaction and startup initialization auto-recovers on next inbound', async () => {
+  // Compaction ENOSPC both before handle-closed (temp-synced) and after handle-closed (replaced).
+  for (const boundary of ['temp-synced', 'replaced'] as const) {
+    const dir = await directory()
+    let failBoundary = false
+    const bg = new BackgroundObligationStore(dir, { epoch: boundary })
+    const journal = new InboundJournal(dir, {
+      backgroundObligations: bg,
+      onDurability(phase) {
+        if (failBoundary && phase === boundary) throw storageError('ENOSPC')
+      },
+    })
+    await journal.admit({ ...input, messageId: 'before' })
+    failBoundary = true
+    await expect(journal.compact()).rejects.toMatchObject({ code: 'ENOSPC' })
+    expect(journal.health().available).toBe(false)
+    expect(() => bg.assertAvailable()).toThrow('frozen')
+
+    failBoundary = false
+    const after = await journal.admit({ ...input, messageId: 'after' })
+    expect(after.kind).toBe('accepted')
+    expect(journal.health().available).toBe(true)
+    expect(() => bg.assertAvailable()).not.toThrow()
+    await journal.close()
+
+    const boot = new InboundJournal(dir, { epoch: `${boundary}-boot` })
+    await boot.initialize()
+    expect(
+      boot
+        .list()
+        .map((row) => row.reference?.messageId)
+        .sort(),
+    ).toEqual(['after', 'before'])
+    await boot.close()
+  }
+
+  // Startup initialization ENOSPC auto-recovers when space is restored.
+  const initDir = await directory()
+  let failInit = true
+  const initBg = new BackgroundObligationStore(initDir, { epoch: 'init' })
+  const initJournal = new InboundJournal(initDir, {
+    backgroundObligations: initBg,
+    onDurability(phase) {
+      if (failInit && phase === 'initialization-directory-created') throw storageError('ENOSPC')
+    },
+  })
+  await expect(initJournal.initialize()).rejects.toMatchObject({ code: 'ENOSPC' })
+  expect(initJournal.health().available).toBe(false)
+  expect(() => initBg.assertAvailable()).toThrow('frozen')
+
+  failInit = false
+  const admitted = await initJournal.admit({ ...input, messageId: 'after-init-enospc' })
+  expect(admitted.kind).toBe('accepted')
+  expect(initJournal.health().available).toBe(true)
+  expect(() => initBg.assertAvailable()).not.toThrow()
+  await initJournal.close()
+})
+
+test('non-storage EIO errors and closed journals after ENOSPC remain frozen and never auto-recover', async () => {
+  // EIO must remain permanently frozen pending operator repair.
+  const eioDir = await directory()
+  let failEio = false
+  const eioJournal = new InboundJournal(eioDir, {
+    onDurability(phase) {
+      if (failEio && phase === 'append-written') throw storageError('EIO')
+    },
+  })
+  await eioJournal.admit({ ...input, messageId: 'ok' })
+  failEio = true
+  await expect(eioJournal.admit({ ...input, messageId: 'eio' })).rejects.toMatchObject({ code: 'EIO' })
+  failEio = false
+  await expect(eioJournal.admit({ ...input, messageId: 'after-eio' })).rejects.toThrow('frozen')
+  expect(eioJournal.health().available).toBe(false)
+  await eioJournal.close()
+
+  // Closing a journal frozen by ENOSPC permanently prevents recovery.
+  const closedDir = await directory()
+  let failEnospc = false
+  const closedJournal = new InboundJournal(closedDir, {
+    onDurability(phase) {
+      if (failEnospc && phase === 'append-written') throw storageError('ENOSPC')
+    },
+  })
+  await closedJournal.admit({ ...input, messageId: 'ok' })
+  failEnospc = true
+  await expect(closedJournal.admit({ ...input, messageId: 'enospc' })).rejects.toMatchObject({ code: 'ENOSPC' })
+  failEnospc = false
+  await closedJournal.close()
+  await expect(closedJournal.admit({ ...input, messageId: 'after-close' })).rejects.toThrow('frozen')
+  expect(closedJournal.health().available).toBe(false)
+})
