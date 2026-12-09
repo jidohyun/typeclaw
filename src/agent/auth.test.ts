@@ -61,6 +61,7 @@ describe('getAuthFor', () => {
       'openai-completions': '/chat/completions',
       'openai-responses': '/responses',
       'anthropic-messages': '/messages',
+      'google-generative-ai': ':streamGenerateContent',
     }
     const originalFetch = globalThis.fetch
     let requested: string | undefined
@@ -86,6 +87,7 @@ describe('getAuthFor', () => {
             if (requested !== undefined) break
           }
           const url = new URL(requested ?? 'about:blank')
+          expect({ api: model.api, mapped: model.api in endpoint }).toEqual({ api: model.api, mapped: true })
           expect({ ref: `${provider.id}/${modelId}`, url: `${url.origin}${url.pathname}` }).toEqual({
             ref: `${provider.id}/${modelId}`,
             url: expect.stringMatching(

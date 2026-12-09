@@ -512,7 +512,9 @@ describe('createServer tool event forwarding', () => {
 
     const { ws, waitFor } = await connect(`ws://localhost:${built.port}?token=secret`)
 
-    await expect(waitFor((m) => m.type === 'connected')).resolves.toMatchObject({ type: 'connected' })
+    // Awaited before asserting: on Bun 1.4.4+, `expect(p).resolves` does not see a promise settled by a
+    // WebSocket client message until a timer wakes the loop, so it waits out waitFor's own timeout.
+    expect(await waitFor((m) => m.type === 'connected')).toMatchObject({ type: 'connected' })
     ws.close()
   })
 
