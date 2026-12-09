@@ -1,10 +1,16 @@
+import { realpathSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { SandboxMount } from './policy'
 
-const RUNTIME_MODULE_FILE = fileURLToPath(import.meta.url)
+// Resolved once, at load. An install in the agent folder can move the tree
+// this process was loaded from (bun parks a hoisted node_modules under
+// `.old_modules-*`) or relink node_modules/typeclaw to a missing target; a
+// realpath per command then failed every model bash call with ENOENT while
+// the running code was unchanged (typeclaw#20).
+const RUNTIME_SOURCE_DIR = dirname(dirname(realpathSync(fileURLToPath(import.meta.url))))
 
 // Dev mode (`file:`/`link:` typeclaw dep): files under node_modules/typeclaw
 // are symlinks into a checkout outside the agent folder. `typeclaw start`
@@ -19,9 +25,9 @@ const RUNTIME_MODULE_FILE = fileURLToPath(import.meta.url)
 // and get no mount.
 export async function resolveDevSourceMounts(
   agentDir: string,
-  moduleFile: string = RUNTIME_MODULE_FILE,
+  moduleFile?: string,
 ): Promise<Extract<SandboxMount, { type: 'ro-bind' }>[]> {
-  const srcDir = dirname(dirname(await realpath(moduleFile)))
+  const srcDir = moduleFile === undefined ? RUNTIME_SOURCE_DIR : dirname(dirname(await realpath(moduleFile)))
   const rel = relative(await realpath(agentDir), srcDir)
   if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return []
   const mounts: Extract<SandboxMount, { type: 'ro-bind' }>[] = [{ type: 'ro-bind', source: srcDir, dest: srcDir }]

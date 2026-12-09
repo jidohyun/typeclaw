@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -89,6 +89,43 @@ describe('resolveDevSourceMounts', () => {
 
     // then
     expect(mounts).toEqual([])
+  })
+
+  test('keeps resolving after an install moves the tree the runtime was loaded from', async () => {
+    // given: the runtime loaded dev-source from a copied (registry-style) node_modules/typeclaw (typeclaw#20)
+    const installedFile = devModuleFile()
+    await rm(installedFile)
+    await writeFile(installedFile, await Bun.file(join(import.meta.dir, 'dev-source.ts')).text())
+    const loaded = Bun.spawn(
+      [
+        process.execPath,
+        '-e',
+        `const m = await import(${JSON.stringify(installedFile)});
+         await Bun.write(Bun.stdout, 'ready\\n');
+         for await (const _ of console) { console.log(JSON.stringify(await m.resolveDevSourceMounts(${JSON.stringify(agentDir)}))); break }`,
+      ],
+      { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+    )
+    const reader = loaded.stdout.getReader()
+    const firstChunk = await reader.read()
+    expect(new TextDecoder().decode(firstChunk.value)).toBe('ready\n')
+
+    // when: bun parks the hoisted tree and relinks typeclaw to a store entry it never created
+    await mkdir(join(agentDir, 'node_modules', '.old_modules-test'))
+    await rename(
+      join(agentDir, 'node_modules', 'typeclaw'),
+      join(agentDir, 'node_modules', '.old_modules-test', 'typeclaw'),
+    )
+    await symlink(join(agentDir, 'node_modules', '.bun', 'missing'), join(agentDir, 'node_modules', 'typeclaw'))
+    loaded.stdin.write('go\n')
+    await loaded.stdin.end()
+    let out = ''
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
+      out += new TextDecoder().decode(chunk.value)
+    const [exitCode, stderr] = await Promise.all([loaded.exited, new Response(loaded.stderr).text()])
+
+    // then
+    expect({ exitCode, stderr, mounts: out.trim() }).toEqual({ exitCode: 0, stderr: '', mounts: '[]' })
   })
 
   test.skipIf(!bwrapPresent)(
