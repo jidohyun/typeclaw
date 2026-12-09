@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 
+import { forwardSessionFrames } from './session-frames'
+import { TabHolds } from './tab-holds'
 import { createTextMessageTap } from './ws-tap'
 
 // The managed Chrome runs in a network-isolated sandbox, so its DevTools port
@@ -202,25 +204,30 @@ function pipeUpgrade(
       const upstream = connect(upstreamSocket)
       upstream.on('connect', () => {
         upstream.write(`${request.method} ${path} HTTP/1.1\r\n${request.headerLines.join('\r\n')}\r\n\r\n`)
-        if (rest.length > 0) upstream.write(rest)
-        if (taps !== undefined) {
-          if (rest.length > 0) taps.fromClient(rest)
-          client.on('data', taps.fromClient)
-          upstream.on('data', skipResponseHead(taps.fromBrowser))
-        }
+        upstream.pipe(client)
         // The close handler below owns upstream teardown, so a reply Chrome still
         // owes this connection is not cut off by the client's end.
-        client.pipe(upstream, { end: false })
-        upstream.pipe(client)
-        client.resume()
-        if (taps !== undefined)
+        if (taps === undefined) {
+          if (rest.length > 0) upstream.write(rest)
+          client.pipe(upstream, { end: false })
+        } else {
+          const frames = forwardSessionFrames(client, upstream)
+          if (rest.length > 0) {
+            taps.fromClient(rest)
+            frames.fromClient(rest)
+          }
+          client.on('data', taps.fromClient)
+          client.on('data', frames.fromClient)
+          upstream.on('data', skipResponseHead(taps.fromBrowser))
           holds.track({
             client,
-            upstream,
+            frames,
             targets: taps.targets,
             webAuthnOn: taps.webAuthnOn,
             resetWebAuthn: taps.resetWebAuthn,
           })
+        }
+        client.resume()
       })
       upstream.on('error', () => client.destroy())
       upstream.on('close', () => {
@@ -402,84 +409,6 @@ function tabTaps(
       for (const session of webAuthnSessions) if (tabOf(session) === targetId) webAuthnSessions.delete(session)
     },
     attachedTabs: () => new Set([...sessionTabs.values(), ...(page === undefined ? [] : [page])]),
-  }
-}
-
-type Piped = {
-  client: Socket
-  upstream: Socket
-  targets: ReadonlySet<string>
-  webAuthnOn: (targetId: string) => boolean
-  resetWebAuthn: (targetId: string) => void
-}
-
-class TabHolds {
-  readonly #held = new Map<string, number>()
-  readonly #tracked = new Set<Piped>()
-  readonly #paused = new Set<Piped>()
-  #waiting: { targets: ReadonlySet<string>; done: () => void }[] = []
-
-  hold(targetId: string): () => void {
-    this.#held.set(targetId, (this.#held.get(targetId) ?? 0) + 1)
-    this.recheck()
-    let released = false
-    return () => {
-      if (released) return
-      released = true
-      const left = (this.#held.get(targetId) ?? 1) - 1
-      if (left > 0) this.#held.set(targetId, left)
-      else this.#held.delete(targetId)
-      this.#settle()
-    }
-  }
-
-  resetWebAuthn(targetId: string): void {
-    for (const piped of this.#tracked) piped.resetWebAuthn(targetId)
-  }
-
-  webAuthnOn(targetId: string): boolean {
-    for (const piped of this.#tracked) if (piped.webAuthnOn(targetId)) return true
-    return false
-  }
-
-  holdsAny(targets: ReadonlySet<string>): boolean {
-    for (const target of targets) if (this.#held.has(target)) return true
-    return false
-  }
-
-  track(piped: Piped): void {
-    this.#tracked.add(piped)
-    piped.client.once('close', () => this.#tracked.delete(piped))
-    this.recheck()
-  }
-
-  // A connection can attach to a tab after the hold began; its later commands wait too.
-  recheck(): void {
-    for (const piped of this.#tracked) {
-      if (this.#paused.has(piped) || !this.holdsAny(piped.targets)) continue
-      this.#paused.add(piped)
-      // Paused, the socket also reads no close: a driver that disconnects now detaches once the hold ends.
-      piped.client.unpipe(piped.upstream)
-      piped.client.pause()
-    }
-  }
-
-  onReleased(targets: ReadonlySet<string>, done: () => void): void {
-    if (this.holdsAny(targets)) this.#waiting.push({ targets, done })
-    else done()
-  }
-
-  #settle(): void {
-    for (const piped of this.#paused) {
-      if (this.holdsAny(piped.targets)) continue
-      this.#paused.delete(piped)
-      if (piped.client.destroyed) continue
-      piped.client.pipe(piped.upstream, { end: false })
-      piped.client.resume()
-    }
-    const waiting = this.#waiting
-    this.#waiting = []
-    for (const wait of waiting) this.onReleased(wait.targets, wait.done)
   }
 }
 

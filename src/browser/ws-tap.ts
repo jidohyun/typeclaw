@@ -68,6 +68,48 @@ export function createTextMessageTap(onText: (text: string) => void, maxMessageB
   }
 }
 
+const CLOSE_OPCODE = 8
+
+// Passes one direction of a WebSocket byte stream on unchanged, except its close frame: `onClose` runs in its
+// place, after everything before it was passed on, and nothing after it is. Payloads stream through unbuffered;
+// only a partial frame header, or a close frame (at most 125 payload bytes), waits for the next chunk.
+export function createCloseFrameFilter(pass: (bytes: Buffer) => void, onClose: () => void): (chunk: Buffer) => void {
+  let pending: Buffer = Buffer.alloc(0)
+  let payloadLeft = 0
+  let closed = false
+
+  return (chunk) => {
+    if (closed) return
+    const data = pending.length === 0 ? chunk : Buffer.concat([pending, chunk])
+    pending = Buffer.alloc(0)
+    let offset = 0
+    while (offset < data.length) {
+      if (payloadLeft > 0) {
+        const passed = Math.min(payloadLeft, data.length - offset)
+        payloadLeft -= passed
+        offset += passed
+        continue
+      }
+      const header = readFrameHeader(data, offset)
+      const isClose = header?.opcode === CLOSE_OPCODE
+      if (header === undefined || (isClose && data.length - offset < header.headerBytes + header.length)) {
+        pending = Buffer.from(data.subarray(offset))
+        break
+      }
+      if (isClose) {
+        if (offset > 0) pass(data.subarray(0, offset))
+        closed = true
+        onClose()
+        return
+      }
+      offset += header.headerBytes
+      payloadLeft = header.length
+    }
+    const passTo = data.length - pending.length
+    if (passTo > 0) pass(data.subarray(0, passTo))
+  }
+}
+
 type FrameHeader = { fin: boolean; opcode: number; length: number; mask: Buffer | undefined; headerBytes: number }
 
 function readFrameHeader(data: Buffer, offset: number): FrameHeader | undefined {
