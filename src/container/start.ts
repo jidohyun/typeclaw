@@ -7,6 +7,7 @@ import { isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { migrateAgentMessengerConfigDir, resolveAgentMessengerConfigPolicy } from '@/agent-messenger/config-dir'
 import { expandMountPath, loadConfigSync, withDefaultPlugins, type Config, type PortForward } from '@/config'
 import { leftoverRecoveryNotice, settleLeftoverConfigRecoverySync } from '@/config/config-commits'
+import { devSourceInstallAliasPath } from '@/container/dev-source-install-alias'
 import { applyBoundGcConfig } from '@/git/bound-gc-config'
 import { syncConfiguredGitRemotes } from '@/git/configured-remotes'
 import { commitGitignoreWithUntracks, untrackTrulyIgnoredFiles } from '@/git/reconcile-ignored'
@@ -1330,6 +1331,9 @@ export async function planStart({
 
   if (shouldMirrorDevSource(devSourcePath, cwd, platform)) {
     runArgs.push(...dockerBindMount({ src: devSourcePath, dst: devSourcePath, readonly: true }))
+    const installAlias = devSourceInstallAliasPath(devSourcePath, cwd)
+    if (installAlias !== null)
+      runArgs.push(...dockerBindMount({ src: devSourcePath, dst: installAlias, readonly: true }))
   } else if (shouldMountWindowsDevSource(devSourcePath, cwd, platform)) {
     runArgs.push(...dockerBindMount({ src: devSourcePath, dst: DEV_SOURCE_CONTAINER_PATH, readonly: true }))
   }
