@@ -49,7 +49,9 @@ No file edit needed — environment wins over `secrets.json`. The full resolutio
 
 <Accordion title="Restart automatically after a reboot or crash">
 
-Wrap the agent in a small **systemd unit** that runs `typeclaw start` in the agent folder, with `Restart=on-failure` and `WantedBy=multi-user.target`. That covers both cases: systemd restarts the launcher if it fails, and brings the agent back up after the host itself reboots. This is the supported path — TypeClaw deliberately runs the container without Docker's own `--restart` policy so a crashed container's logs survive for `typeclaw logs`.
+**Crashes are handled for you.** When a running agent dies on its own (an OOM kill, a crash, any non-zero exit), the host daemon restarts it within about 30 seconds. The restart archives the dead container's logs first, so `typeclaw logs` still has them, and the cause is recorded in [last words](/docs/internals/last-words). An agent that keeps dying is restarted at most 3 times an hour; after that it stays stopped until you run `typeclaw start` (or the host daemon itself restarts, which resets the count). TypeClaw deliberately runs the container without Docker's own `--restart` policy, because Docker's restart would not archive the crashed container's logs first.
+
+**Reboots need a service manager.** Wrap the agent in a small **systemd unit** that runs `typeclaw start` in the agent folder, with `Restart=on-failure` and `WantedBy=multi-user.target`, so the agent comes back up after the host itself reboots.
 
 </Accordion>
 
@@ -72,7 +74,7 @@ That's the entire model — deliberately small. More in the [compose reference](
 
 <Accordion title="Upgrades, rollbacks, and CI">
 
-Each agent pins its base image to the exact `typeclaw` version in its `package.json`. To upgrade, bump that dependency and run `typeclaw start` — it regenerates and rebuilds with the new version. To roll back, downgrade the dependency and start again; old base images stay available, so the pin always finds them. Roll-forward and rollback are each one command. The release process is in [AGENTS.md](https://github.com/typeclaw/typeclaw/blob/main/AGENTS.md#release).
+Each agent pins its base image to the exact `typeclaw` version in its `package.json`. To upgrade, bump that dependency and run `typeclaw start` — it regenerates and rebuilds with the new version. To roll back, downgrade the dependency and start again; old base images stay available, so the pin always finds them. Roll-forward and rollback are each one command. One exception: with `typevault.enabled`, a release on typevault 1.x moves the agent's vault into a layout older releases can't read. Before the first start on such a release, back up `.typevault/` and `.typeclaw/typevault/` (the latter holds the vault's owner key and is gitignored) somewhere private. To roll back across it, set `typevault.enabled` to `false`, run `typeclaw start` on the newer version, confirm `secrets.json` holds your credentials again, then downgrade. The release process is in [AGENTS.md](https://github.com/typeclaw/typeclaw/blob/main/AGENTS.md#release).
 
 </Accordion>
 

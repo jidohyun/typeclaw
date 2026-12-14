@@ -4,6 +4,8 @@ import { join } from 'node:path'
 
 import { buildBuiltinPiToolOverrides } from '@/agent/plugin-tools'
 import type { SessionOrigin } from '@/agent/session-origin'
+import { createBudgetState } from '@/agent/tool-result-budget'
+import { createReviewerSubagent } from '@/bundled-plugins/reviewer/reviewer'
 import { createPermissionService } from '@/permissions/permissions'
 import { createHookBus } from '@/plugin'
 import { sessionTmpDir } from '@/sandbox/session-tmp'
@@ -18,6 +20,14 @@ const bwrapAvailable = process.platform === 'linux' && Bun.which('bwrap') !== nu
 const dispatch = async () => {
   throw new Error('no tool dispatch in raw boundary test')
 }
+
+// CI's dedicated sandbox job sets this so a missing prerequisite fails instead of skipping.
+test.skipIf(bwrapAvailable || process.env.TYPECLAW_REQUIRE_REAL_BWRAP !== '1')(
+  'real bwrap prerequisites are present when required',
+  () => {
+    throw new Error('TYPECLAW_REQUIRE_REAL_BWRAP=1 but Linux or bwrap is missing')
+  },
+)
 
 describe.skipIf(!bwrapAvailable)('codemode real bwrap boundary', () => {
   let dir: string
@@ -142,6 +152,164 @@ describe.skipIf(!bwrapAvailable)('codemode real bwrap boundary', () => {
     })
     expect(result.isError).toBe(false)
     expect(result.text.trim()).toBe('MASKED_CANARY')
+  }, 60_000)
+
+  test('only a role no security guard can block gets a writable agent root', async () => {
+    const writeEach =
+      'for (const path of ["notes.txt", "typeclaw.json", "workspace/notes.txt"]) { try { require("node:fs").writeFileSync(path, "RAW"); print(path + " written") } catch (error) { print(path + " " + error.code) } }'
+
+    // given a trusted session, whose bash may write the agent root
+    origin = { kind: 'subagent', subagent: 'operator', parentSessionId: 'test', spawnedByRole: 'trusted' }
+    const trusted = await kernel.run(writeEach, { dispatch })
+
+    // then its raw cells keep the confined root
+    expect(trusted.isError).toBe(false)
+    expect(trusted.text.trim()).toBe('notes.txt EROFS\ntypeclaw.json EROFS\nworkspace/notes.txt written')
+
+    // given an owner session
+    origin = { kind: 'tui', sessionId }
+    const owner = await kernel.run(writeEach, { dispatch })
+
+    // then its raw cells still write the agent root
+    expect(owner.isError).toBe(false)
+    expect(owner.text.trim()).toEndWith('notes.txt written\ntypeclaw.json written\nworkspace/notes.txt written')
+  }, 60_000)
+
+  test('a read-only kernel writes only /tmp, even for an owner', async () => {
+    // given an owner, whose ordinary kernel writes the agent root
+    origin = { kind: 'tui', sessionId }
+    const readOnly = createSandboxedCodemodeKernel({
+      agentDir: dir,
+      sessionId,
+      permissions,
+      getOrigin: () => origin,
+      readOnly: true,
+    })
+    try {
+      // when raw code writes the agent root, the workspace and /tmp
+      const result = await readOnly.run(
+        'for (const path of ["notes.txt", "typeclaw.json", "workspace/notes.txt", "/tmp/scratch.txt"]) { try { require("node:fs").writeFileSync(path, "RAW"); print(path + " written") } catch (error) { print(path + " " + error.code) } }',
+        { dispatch },
+      )
+
+      // then only /tmp is writable
+      expect(result.isError).toBe(false)
+      expect(result.text.trim()).toBe(
+        'notes.txt EROFS\ntypeclaw.json EROFS\nworkspace/notes.txt EROFS\n/tmp/scratch.txt written',
+      )
+    } finally {
+      await readOnly.dispose()
+    }
+  }, 60_000)
+
+  test('a fenced session gets codemode with a read-only kernel and a still-fenced tool.bash', async () => {
+    // given an owner-spawned session whose bash carries the reviewer fence
+    origin = { kind: 'tui', sessionId }
+    const wrappers = {
+      agentDir: dir,
+      sessionId,
+      hooks: createHookBus(),
+      permissions,
+      getOrigin: () => origin,
+      bashPolicy: { kind: 'readonly-reviewer' } as const,
+    }
+    const tools = buildBuiltinPiToolOverrides(wrappers)
+    const activeNames = ['bash', 'read']
+    const runtime = registerCodemodeTool({
+      settings: { enabled: true, origins: ['tui'] },
+      tools,
+      activeNames,
+      getActiveNames: () => activeNames,
+      wrappers,
+    })
+    if (runtime === undefined) throw new Error('codemode did not register')
+    try {
+      const tool = tools.find((definition) => definition.name === 'codemode')
+      if (tool === undefined) throw new Error('missing codemode definition')
+
+      // when a cell writes raw and through bash, then reads through both tools
+      const result = await tool.execute(
+        'codemode-readonly',
+        {
+          code:
+            'try { require("node:fs").writeFileSync("notes.txt", "RAW"); print("written") } catch (error) { print(error.code) }' +
+            '; print((await tool.bash({command:"touch notes.txt"})).isError === true)' +
+            '; print((await tool.read({path:"public/input.txt"})).content[0].text)' +
+            '; print((await tool.bash({command:"cat public/input.txt"})).content[0].text)',
+        },
+        undefined,
+        undefined,
+        testContext(dir),
+      )
+
+      // then the kernel is read-only, the fence still refuses mutation, and reads work
+      const [output] = result.content
+      expect((output?.type === 'text' ? output.text : '').replace(/^\[codemode:[^\n]*\]\n/, '')).toBe(
+        'EROFS\ntrue\nordinary content\nordinary content\n',
+      )
+    } finally {
+      await runtime.dispose()
+    }
+  }, 60_000)
+
+  test("printed output of successful and failed cells exhausts the reviewer's tool-result budget", async () => {
+    // given the reviewer's budgeted tool names with a small cap
+    const reviewerBudget = createReviewerSubagent().toolResultBudget
+    if (reviewerBudget === undefined) throw new Error('reviewer has no budget')
+    const wrappers = {
+      agentDir: dir,
+      sessionId,
+      hooks: createHookBus(),
+      permissions,
+      getOrigin: () => origin,
+      bashPolicy: { kind: 'readonly-reviewer' } as const,
+    }
+    const tools = buildBuiltinPiToolOverrides(wrappers)
+    const activeNames = ['bash', 'read']
+    const runtime = registerCodemodeTool({
+      settings: { enabled: true, origins: ['subagent'] },
+      tools,
+      activeNames,
+      getActiveNames: () => activeNames,
+      wrappers,
+      budget: { ...reviewerBudget, maxTotalBytes: 1500 },
+      budgetState: createBudgetState(),
+    })
+    if (runtime === undefined) throw new Error('codemode did not register')
+    try {
+      const tool = tools.find((definition) => definition.name === 'codemode')
+      if (tool === undefined) throw new Error('missing codemode definition')
+      const cell = (code: string) => tool.execute('codemode-budget', { code }, undefined, undefined, testContext(dir))
+
+      // when one cell prints and succeeds, then one prints and fails, past the cap
+      const printed = await cell('print("x".repeat(1000))')
+      await expect(cell('print("x".repeat(1000)); throw new Error("boom")')).rejects.toThrow('boom')
+      const next = await cell('print("x")')
+
+      // then the failed cell's output counts too, and the next cell is refused
+      expect(printed.details).not.toMatchObject({ budgetExhausted: true })
+      expect(next.details).toMatchObject({ budgetExhausted: true })
+    } finally {
+      await runtime.dispose()
+    }
+  }, 60_000)
+
+  test('a confined trusted kernel keeps Git-control protection in a relocated layout', async () => {
+    // given a .gitstore layout whose config includes a file under the workspace
+    await mkdir(join(dir, '.gitstore'), { recursive: true })
+    await writeFile(join(dir, '.gitstore', 'config'), '[include]\n\tpath = ../workspace/git.inc\n')
+    await writeFile(join(dir, 'workspace', 'git.inc'), '[user]\n\tname = Alice\n')
+    origin = { kind: 'subagent', subagent: 'operator', parentSessionId: 'test', spawnedByRole: 'trusted' }
+
+    // when a trusted raw cell writes the include and an ordinary workspace file
+    const result = await kernel.run(
+      'for (const path of ["workspace/git.inc", "workspace/notes.txt"]) { try { require("node:fs").writeFileSync(path, "RAW"); print(path + " written") } catch (error) { print(path + " " + error.code) } }',
+      { dispatch },
+    )
+
+    // then the include stays read-only and the workspace stays writable
+    expect(result.isError).toBe(false)
+    expect(result.text.trim()).toBe('workspace/git.inc EROFS\nworkspace/notes.txt written')
   }, 60_000)
 
   test('a sandboxed cell batches wrapped reads without exposing intermediate content', async () => {

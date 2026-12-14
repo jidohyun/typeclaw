@@ -296,7 +296,7 @@ export function renderInteractiveSessionContext(subagentRoster: string): string 
   return [
     '## Subagent orchestration',
     '',
-    'Keep the conversation responsive. Answer quick, single-shot requests inline. Delegate heavy, side-effectful, long-running, or multi-step work — installs, builds, `docker`, long test runs, refactors, a bug that resisted a quick fix — to a subagent (usually `operator`) instead of grinding through it here; use `tmux` only for long work that belongs in this session.',
+    'Keep the conversation responsive. Answer quick, single-shot requests inline. Delegate heavy, side-effectful, long-running, or multi-step work — installs, builds, `docker`, long test runs, refactors, a bug that resisted a quick fix — to a subagent (usually `operator`) instead of grinding through it here; start long work that belongs in this session with `bash` `run_in_background: true`.',
     '',
     `Delegate with \`spawn_subagent\`, \`subagent_output\`, and \`subagent_cancel\`; each subagent has its own context and tools, and the tool description has the mechanics. Briefly: ${subagentRoster}.`,
     '',
@@ -386,6 +386,9 @@ function renderCronOrigin(origin: Extract<SessionOrigin, { kind: 'cron' }>): str
     '`channel_send`) where appropriate. Do not ask clarifying questions —',
     "the prompt has everything you should need. If you can't proceed, log",
     'your blockers and exit.',
+    ...(origin.jobKind === 'prompt'
+      ? ['', `Files this job reuses across runs belong in \`workspace/cron/${origin.jobId}/\`.`]
+      : []),
   ].join('\n')
 }
 
@@ -621,10 +624,8 @@ function renderChannelOrigin(
     '- **`skip_response({ reason })`** — preferred. Logs a short reason to',
     '  host logs (`typeclaw logs -f`) and sends nothing. Use for recorded',
     '  silence (duplicate/no new info/user asked for silence, etc.).',
-    '  The contract is bidirectional: after calling `skip_response`, any',
-    '  `channel_reply`/`channel_send` in the same turn will be rejected.',
-    '  AND calling `skip_response` after a reply has already landed in this turn',
-    '  will also be rejected. Commit to silence or commit to replying, not both.',
+    '  Before any send, `skip_response` locks this turn against `channel_reply` and `channel_send`.',
+    '  After a reply lands, `skip_response` leaves it in place and ends the turn silently.',
     '  Do not include secrets or long reasoning; keep it under one sentence.',
     '- **`NO_REPLY` text sentinel** — fallback. End with exactly `NO_REPLY`',
     '  and no channel tool call when `skip_response` is unavailable or not',

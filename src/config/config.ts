@@ -41,7 +41,7 @@ const knownModelRefs = listKnownModelRefs() as [KnownModelRef, ...KnownModelRef[
 const DEFAULT_PORT = 8973
 
 export const GWS_MULTI_ACCOUNT_PLUGIN_PACKAGE = 'typeclaw-gws-multi-account'
-export const GWS_MULTI_ACCOUNT_PLUGIN_VERSION = '^0.3.4'
+export const GWS_MULTI_ACCOUNT_PLUGIN_VERSION = '^0.6.1'
 export const DEFAULT_PLUGINS = [`${GWS_MULTI_ACCOUNT_PLUGIN_PACKAGE}@${GWS_MULTI_ACCOUNT_PLUGIN_VERSION}`] as const
 
 export function withDefaultPlugins(plugins: readonly string[]): string[] {
@@ -370,11 +370,11 @@ export const githubCliSchema = githubCliObjectSchema.default(() => githubCliObje
 
 export type GithubCliConfig = z.infer<typeof githubCliSchema>
 
-// Experimental. When enabled, `typeclaw start` moves secrets.json into the
+// On by default. When enabled, `typeclaw start` moves secrets.json into the
 // agent's own TypeVault vault (.typevault/); disabling restores the file.
 const typevaultObjectSchema = z
   .object({
-    enabled: z.boolean().default(false),
+    enabled: z.boolean().default(true),
     // Container port for the one-time secret page. The daemon binds it on the
     // first request, so a clash with another listener only shows up then.
     promptPort: z.number().int().min(1).max(65535).default(8976),
@@ -1011,6 +1011,12 @@ export const configSchema = z
       .object({ maxTriggerTokens: z.number().int().min(60_000).optional() })
       .strict()
       .default({}),
+    // Opt-in experiments; each may change or graduate to a regular field.
+    // `obsessiveTodo` asks the agent to record every actionable request as a
+    // todo, single-step ones included, so todo continuation resumes requests
+    // that stop before their result is delivered. Read per session, so a
+    // reload applies to sessions created afterwards.
+    experimental: z.strictObject({ obsessiveTodo: z.boolean().default(false) }).prefault({}),
   })
   .catchall(z.unknown())
 
@@ -1303,6 +1309,7 @@ export const FIELD_EFFECTS: Record<string, FieldEffect> = {
   'roles.permissions': 'restart-required',
   branding: 'applied',
   compaction: 'applied',
+  'experimental.obsessiveTodo': 'applied',
 }
 
 // Stable JSON for value comparison. Fields are small JSON-shaped objects, so

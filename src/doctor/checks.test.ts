@@ -47,8 +47,8 @@ describe('bunRuntime', () => {
   })
 
   test('passes on a current host Bun', async () => {
-    const result = await bunRuntime('1.4.6').run(ctx)
-    expect(result).toEqual({ status: 'ok', message: 'Bun 1.4.6' })
+    const result = await bunRuntime('1.5.0').run(ctx)
+    expect(result).toEqual({ status: 'ok', message: 'Bun 1.5.0' })
   })
 })
 
@@ -206,8 +206,10 @@ describe('managed-template checks tolerate CRLF line endings', () => {
 
   test('Dockerfile with CRLF is not reported as divergent', async () => {
     const cwd = makeAgentDir()
-    const lf = buildDockerfile(loadConfigSync(cwd).docker.file, {
+    const config = loadConfigSync(cwd)
+    const lf = buildDockerfile(config.docker.file, {
       baseImageVersion: resolveBaseImageVersion(cwd),
+      typevault: config.typevault.enabled,
     })
     writeFileSync(join(cwd, DOCKERFILE), lf.replace(/\n/g, '\r\n'), 'utf8')
 

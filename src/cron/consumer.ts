@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+
 import { raceWithAbortSignal } from '@earendil-works/pi-ai/utils/abort'
 
 import type { AgentSession } from '@/agent'
@@ -13,13 +15,24 @@ import {
   type SubagentDrainWatch,
 } from '@/agent/subagent-drain'
 import { getConfig } from '@/config'
+import { readConfigBaseline } from '@/config/config-commits'
 import type { ModelRef } from '@/config/providers'
 import { readOomEvents, toolOomNote } from '@/container/oom-events'
 import { withToolOomPriorityArgv } from '@/container/tool-oom-priority'
 import type { HookBus } from '@/plugin'
 import type { Stream, Unsubscribe } from '@/stream'
 
-import type { CronJob, ExecJob, HandlerJob, PromptJob } from './schema'
+import {
+  COMPLETION_CHECK_SAMPLE_EVERY,
+  completionCheckSampled,
+  CRON_RUN_WINDOW,
+  type CronRunEntry,
+  type CronRunStatsStore,
+  promptFingerprint,
+  shouldSendCompletionCheck,
+} from './run-stats'
+import { type CronJob, type ExecJob, type HandlerJob, parseCronJson, type PromptJob } from './schema'
+import { createCronRunMeter, evaluateSelfReviseSignals, renderSelfReviseBlock, runEntry } from './self-revise'
 
 export type CronHandlerInvoker = (job: HandlerJob) => Promise<void>
 
@@ -91,6 +104,9 @@ export type CreateCronConsumerOptions = {
   // only for runs that pass coalescing, so a coalesced skip never consumes a
   // count. Optional so test fakes that don't exercise counts stay one-liners.
   countStore?: ConsumerCountStore
+  // Run history behind the self-revision notice (src/cron/self-revise.ts).
+  // Optional so test fakes that don't exercise it stay one-liners.
+  selfRevise?: CronSelfReviseDeps
   now?: () => number
   intervalNow?: () => number
   logger?: CronConsumerLogger
@@ -101,6 +117,11 @@ export type ConsumerCountStore = {
   // Resolves true if the fire was accepted/counted, false if the job is no
   // longer live (so the consumer skips dispatching stale config).
   increment: (id: string, job: CronJob, at: number) => Promise<boolean>
+}
+
+export type CronSelfReviseDeps = {
+  store: CronRunStatsStore
+  agentTokensSince: (since: number) => Promise<number>
 }
 
 export type CronConsumer = {
@@ -122,6 +143,7 @@ export function createCronConsumer({
   invokeHandler,
   execEnv,
   countStore,
+  selfRevise,
   now = Date.now,
   intervalNow = () => performance.now(),
   logger = consoleLogger,
@@ -171,7 +193,8 @@ export function createCronConsumer({
           runStartedAt = intervalNow()
           logger.info(`[cron] ${job.id}: run started fire_id=${fireId}`)
           if (job.kind === 'prompt') {
-            if (!(await runPrompt(job, createSessionForCron, stream, logger))) outcome = 'failed'
+            const ok = await runPrompt(job, { createSessionForCron, stream, logger, cwd, selfRevise, now })
+            if (!ok) outcome = 'failed'
           } else if (job.kind === 'exec') {
             await runExec(job, cwd, fireId, execEnv, logger)
           } else {
@@ -210,11 +233,18 @@ function elapsedMs(startedAt: number, endedAt: number): number {
   return Math.max(0, Math.round(endedAt - startedAt))
 }
 
+type RunPromptDeps = {
+  createSessionForCron: (job: PromptJob, refOverride?: ModelRef) => Promise<CronSession>
+  stream: Stream
+  logger: CronConsumerLogger
+  cwd: string
+  selfRevise: CronSelfReviseDeps | undefined
+  now: () => number
+}
+
 async function runPrompt(
   job: PromptJob,
-  createSessionForCron: (job: PromptJob, refOverride?: ModelRef) => Promise<CronSession>,
-  stream: Stream,
-  logger: CronConsumerLogger,
+  { createSessionForCron, stream, logger, cwd, selfRevise, now }: RunPromptDeps,
 ): Promise<boolean> {
   if (job.subagent !== undefined) {
     // Propagate the cron job's role and origin into the spawned subagent.
@@ -243,7 +273,70 @@ async function runPrompt(
   // the job names one). Single-ref configs produce a length-1 chain; multi-ref
   // configs (e.g. `"default": ["openai/...", "fireworks/..."]`) drive the
   // retry-on-failure loop inside `runPromptOnce`.
-  return runUnattendedPrompt(job, (ref) => createSessionForCron(job, ref), logger)
+  const createSession = (ref: ModelRef) => createSessionForCron(job, ref)
+  if (selfRevise === undefined) return runUnattendedPrompt(job, createSession, logger)
+
+  const startedAt = now()
+  const stats = await selfRevise.store.get(job.id)
+  let context: string | undefined
+  // Plugin-registered prompt jobs never went through the cron.json schema, so
+  // only an explicit `true` opts in. A counted job cannot revise itself (its
+  // count is keyed to the prompt), so it gets no notice.
+  const mayRevise = job.selfRevise === true && job.count === undefined
+  if (mayRevise) {
+    try {
+      const signals = await evaluateSelfReviseSignals({
+        stats,
+        now: startedAt,
+        agentTokensSince: selfRevise.agentTokensSince,
+      })
+      context = renderSelfReviseBlock(job.id, signals, stats, job.prompt)
+    } catch (e) {
+      logger.warn(`[cron] ${job.id}: could not evaluate run stats: ${describe(e)}`)
+    }
+  }
+  const meter = createCronRunMeter()
+  if (mayRevise) await selfRevise.store.begin(job.id, job.prompt, startedAt)
+  // A prompt edit is a new workload, so only runs of the current prompt count.
+  const promptRuns = stats.runs.filter((run) => run.prompt === promptFingerprint(job.prompt))
+  const sendCheck = shouldSendCompletionCheck(promptRuns)
+  let check: CronRunEntry['check']
+  const ok = await runUnattendedPrompt(job, createSession, logger, undefined, {
+    ...(context !== undefined ? { context } : {}),
+    observeSession: meter.observe,
+    completionCheck: sendCheck ? (acted) => (check = acted ? 'acted' : 'idle') : false,
+  })
+  // Only a run that reached the check counts as sampled out; a failed run
+  // leaves the outcome unknown.
+  if (!sendCheck && ok) check = 'skipped'
+  const revised = mayRevise && (await promptChangedOnDisk(cwd, job))
+  if (revised) logger.info(`[cron] ${job.id}: run revised its own prompt in cron.json`)
+  const entry: CronRunEntry = { ...runEntry(job.prompt, startedAt, meter.result()), ...(check ? { check } : {}) }
+  const wasSampled = completionCheckSampled(promptRuns)
+  const isSampled = completionCheckSampled([...promptRuns, entry])
+  if (isSampled !== wasSampled) {
+    logger.info(
+      isSampled
+        ? `[cron] ${job.id}: completion check idle for ${CRON_RUN_WINDOW} runs; sending it on 1 run in ${COMPLETION_CHECK_SAMPLE_EVERY}`
+        : `[cron] ${job.id}: completion check back on every run`,
+    )
+  }
+  await selfRevise.store.record(job.id, entry, revised ? { selfRevisedAt: now() } : {})
+  return ok
+}
+
+// A prompt that differs after the run is counted as the run's own revision. An
+// operator edit landing during the run counts the same, which only delays the
+// job's next revision.
+async function promptChangedOnDisk(cwd: string, job: PromptJob): Promise<boolean> {
+  try {
+    const parsed = parseCronJson(await readConfigBaseline(join(cwd, 'cron.json')))
+    if (!parsed.ok) return false
+    const current = parsed.file.jobs.find((candidate) => candidate.id === job.id)
+    return current?.kind === 'prompt' && current.prompt !== job.prompt
+  } catch {
+    return false
+  }
 }
 
 export async function runUnattendedPrompt(
@@ -251,6 +344,15 @@ export async function runUnattendedPrompt(
   createSession: (ref: ModelRef) => Promise<CronSession>,
   logger: CronConsumerLogger,
   signal?: AbortSignal,
+  options: {
+    // Per-turn context appended to the job prompt after retrieved memory.
+    context?: string
+    // Watches each attempt's session for its lifetime.
+    observeSession?: (session: AgentSession) => () => void
+    // `false` leaves the completion check out of this run; a callback hears
+    // whether the check turn, when it ran, made any tool call.
+    completionCheck?: false | ((acted: boolean) => void)
+  } = {},
 ): Promise<boolean> {
   const refs = resolveFallbackChain(getConfig().models, job.profile)
   // Per-attempt lifecycle: every session we create gets full
@@ -280,6 +382,7 @@ export async function runUnattendedPrompt(
       const drainWatch =
         created.backgroundDrain !== undefined ? beginSubagentDrainWatch(created.backgroundDrain) : undefined
       lastDrainWatch = drainWatch
+      const stopObserving = created.session !== undefined ? options.observeSession?.(created.session) : undefined
       const cancel = () => {
         drainWatch?.stop()
         void created.session?.abort().catch((e) => logger.warn(`[cron] ${job.id}: abort failed: ${describe(e)}`))
@@ -307,6 +410,7 @@ export async function runUnattendedPrompt(
           // blocked retrieval hook must not hold its resources or shutdown.
           signal?.removeEventListener('abort', cancel)
           drainWatch?.stop()
+          stopObserving?.()
           created.dispose?.()
           throw error
         }
@@ -333,7 +437,7 @@ export async function runUnattendedPrompt(
         prompt: (text: string) => {
           signal?.throwIfAborted()
           const turn = created.prompt(
-            retrievalContext.results.length > 0 ? `${text}\n\n${retrievalContext.results}` : text,
+            [text, retrievalContext.results, options.context ?? ''].filter((part) => part.length > 0).join('\n\n'),
           )
           return signal ? raceWithAbortSignal(turn, signal) : turn
         },
@@ -368,6 +472,7 @@ export async function runUnattendedPrompt(
               }
             }
           } finally {
+            stopObserving?.()
             created.dispose?.()
           }
         },
@@ -431,17 +536,30 @@ export async function runUnattendedPrompt(
       }
       await drainBackground(lastDrainWatch)
       const watchWake = finalSession.origin?.kind === 'cron' && finalSession.origin.jobKind === 'watch'
-      if (!watchWake && !reminderFailed && !signal?.aborted) {
+      if (options.completionCheck !== false && !watchWake && !reminderFailed && !signal?.aborted) {
         // Started before the check so a child the check turn spawns is drained too.
         const checkWatch =
           finalSession.backgroundDrain !== undefined ? beginSubagentDrainWatch(finalSession.backgroundDrain) : undefined
         // Like the job turn and its reminder turns, the check has no deadline of its
         // own; the job stays in flight until it settles. Its failure is logged and
         // does not fail a run whose own turn succeeded.
+        // A turn with no tool call counts as idle only if it finished; one cut
+        // off (for example at the output limit) leaves the outcome unknown.
+        let acted = false
+        let finished = false
+        const stopWatchingTools = finalSession.session?.subscribe((event) => {
+          if (event.type === 'tool_execution_start') acted = true
+          if (event.type === 'message_end' && event.message.role === 'assistant') {
+            finished = event.message.stopReason === 'stop'
+          }
+        })
         try {
           await promptFinal(CRON_COMPLETION_CHECK_PROMPT)
+          if (acted || finished) options.completionCheck?.(acted)
         } catch (e) {
           logger.warn(`[cron] ${job.id}: completion check turn failed: ${describe(e)}`)
+        } finally {
+          stopWatchingTools?.()
         }
         await drainBackground(checkWatch)
       }
