@@ -7,7 +7,7 @@ import { wrapSystemTool } from '@/agent/plugin-tools'
 import { wrapToolDefinitionWithBudget, type BudgetState, type ToolResultBudget } from '@/agent/tool-result-budget'
 import { noopPermissionService } from '@/permissions/permissions'
 
-import { codemodeEnabledForSession, type codemodeConfigSchema } from './config'
+import { codemodeEnabledForSession, linkedManagedConfig, type codemodeConfigSchema } from './config'
 import { createCodemodeDispatch } from './dispatch'
 import { CODEMODE_LIMITS, CodemodeError } from './protocol'
 import { createSandboxedCodemodeKernel } from './sandbox'
@@ -24,6 +24,16 @@ export const CODEMODE_PROMPT_HINT =
   'JavaScript bindings persist in this session until idle expiry, authority changes, or kernel failure. ' +
   'Only printed/displayed output is returned. Await all work; no background cells, install helpers, or Python cells.'
 
+let warnedLinkedConfig = false
+
+function warnLinkedConfigOnce(): void {
+  if (warnedLinkedConfig) return
+  warnedLinkedConfig = true
+  console.warn(
+    '[codemode] off by default here: typeclaw.json or cron.json is a symlink, and raw cells could edit its target past the config guards. Replace it with a regular file, or set codemode.enabled to true to opt in.',
+  )
+}
+
 export function registerCodemodeTool(options: {
   readonly settings: z.infer<typeof codemodeConfigSchema>
   readonly tools: ToolDefinition[]
@@ -38,32 +48,36 @@ export function registerCodemodeTool(options: {
       settings: options.settings,
       origin: options.wrappers.getOrigin?.(),
       tools: options.getActiveNames(),
-      bashPolicy: options.wrappers.bashPolicy,
+      linkedConfig: linkedManagedConfig(options.wrappers.agentDir),
     })
-  if (!eligible()) return undefined
+  if (!eligible()) {
+    if (options.settings.enabled === undefined && linkedManagedConfig(options.wrappers.agentDir)) {
+      warnLinkedConfigOnce()
+    }
+    return undefined
+  }
   const kernel = createSandboxedCodemodeKernel({
     getGithubSelf: options.wrappers.getGithubSelf,
     agentDir: options.wrappers.agentDir,
     sessionId: options.wrappers.sessionId,
     permissions: options.wrappers.permissions ?? noopPermissionService,
     getOrigin: () => options.wrappers.getOrigin?.(),
+    // A fenced session's tool.bash still goes through its fence; raw code gets
+    // no writes outside the session /tmp and no network.
+    readOnly: options.wrappers.bashPolicy !== undefined,
   })
   const tool = wrapSystemTool(
     defineTool({
       name: 'codemode',
       label: 'codemode',
       description:
-        'Run a foreground JavaScript cell in a persistent, bash-sandboxed Bun kernel. ' +
-        'Use await tool.read/grep/find/ls/bash/write/edit/web_search/web_fetch with their normal arguments, ' +
-        "parallel(thunks) (up to 8 workers), print/display(value), and text(result, maxChars = 2000) to extract a result's text. " +
-        'Tool calls return the normal content/details object; print selected text, not whole results. ' +
-        'A failed tool call (a nonzero bash exit such as git grep with no match, a missing path, a denial) resolves with isError: true and the error text; check result.isError before using a result. ' +
-        'A tool.grep with zero matches is not a failure: it returns "No matches found". ' +
-        'Only refused or unavailable tools, invalid arguments, and cancellation reject. ' +
-        'tool.grep patterns are ripgrep regex: escape ( ) [ ] and . as \\\\(, lookaround is unsupported, and literal:true matches plain text. ' +
-        'Only active tools are callable; recursion, orchestration, posting, role changes and MCP dispatch are refused. ' +
-        '30s default, 60s hard maximum; timeout kills the kernel. Output is capped at 64 KiB / 1000 lines. ' +
-        'No background cells, package installation helpers or Python. Use await import(...) for modules.',
+        'Run foreground JavaScript in a persistent, sandboxed Bun kernel. Await active `tool.*` calls with their normal arguments. Use `parallel(thunks)` (up to 8 workers) and `text(result, maxChars = 2000)`; `print` or `display` only selected output. ' +
+        'Check `result.isError` for ordinary tool failures; only refused or unavailable calls, invalid arguments, and cancellation reject. `tool.grep` returns `No matches found` on zero matches; use `literal: true` for plain text. Ripgrep regex requires escaping metacharacters and does not support lookaround. ' +
+        'No recursive calls, orchestration, posting, role changes, or MCP dispatch. Timeout defaults to 30s, caps at 60s, and resets the kernel. Load modules with `await import(...)`. ' +
+        "Each `tool.*` result keeps its tool's size cap; fetch large inputs in bounded pieces." +
+        (options.wrappers.bashPolicy === undefined
+          ? ''
+          : ' Here raw code is read-only except /tmp, and `tool.bash` keeps its command restrictions.'),
       parameters: Type.Object({
         code: Type.String({ maxLength: CODEMODE_LIMITS.codeBytes }),
         timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: CODEMODE_LIMITS.maxTimeoutMs })),
@@ -71,7 +85,7 @@ export function registerCodemodeTool(options: {
       async execute(_id, args, signal, _onUpdate, context) {
         if (!eligible()) {
           await kernel.dispose()
-          throw new CodemodeError('refused', 'codemode requires active, unrestricted bash in an enabled origin')
+          throw new CodemodeError('refused', 'codemode requires active bash in an enabled origin')
         }
         const result = await kernel.run(args.code, {
           signal,

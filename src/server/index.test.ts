@@ -512,8 +512,7 @@ describe('createServer tool event forwarding', () => {
 
     const { ws, waitFor } = await connect(`ws://localhost:${built.port}?token=secret`)
 
-    // Awaited before asserting: on Bun 1.4.4+, `expect(p).resolves` does not see a promise settled by a
-    // WebSocket client message until a timer wakes the loop, so it waits out waitFor's own timeout.
+    // Awaited before the assertion: Bun 1.4.5's `.resolves` does not deliver socket messages while it waits.
     expect(await waitFor((m) => m.type === 'connected')).toMatchObject({ type: 'connected' })
     ws.close()
   })
@@ -2835,6 +2834,7 @@ describe('createServer cron_list handler', () => {
       schedule,
       enabled: true,
       kind: 'prompt',
+      selfRevise: true,
       prompt: 'do it',
       scheduledByRole: 'owner',
     }

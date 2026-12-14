@@ -78,67 +78,22 @@ describe('WebSocket text message tap', () => {
 })
 
 describe('WebSocket close frame filter', () => {
-  function filter() {
-    const passed: Buffer[] = []
-    const events: string[] = []
-    const feed = createCloseFrameFilter(
-      (bytes) => {
-        passed.push(Buffer.from(bytes))
-        events.push('pass')
-      },
-      () => events.push('close'),
-    )
-    return { feed, passed: () => Buffer.concat(passed), events }
-  }
+  test('drops close frames and passes every other frame through unchanged, across any chunking', () => {
+    // given a client stream with a close frame between a large text frame and a ping
+    const text = frame('x'.repeat(70_000), { mask: true })
+    const ping = frame('p', { opcode: 9, mask: true })
+    const stream = Buffer.concat([text, frame(Buffer.from([0x03, 0xe8]), { opcode: 8, mask: true }), ping])
 
-  test('passes every byte before the close frame on, then reports the close and drops what follows', () => {
-    const { feed, passed, events } = filter()
-    const before = Buffer.concat([
-      frame('a'.repeat(70_000), { mask: true }),
-      frame('', { opcode: 9, mask: true }),
-      frame('b', { mask: true }),
-    ])
+    for (const size of [1, 7, stream.length]) {
+      // when it arrives in chunks of that size
+      let closes = 0
+      const filter = createCloseFrameFilter(() => closes++)
+      const out: Buffer[] = []
+      for (let i = 0; i < stream.length; i += size) out.push(filter(stream.subarray(i, i + size)))
 
-    feed(Buffer.concat([before, frame(Buffer.from([0x03, 0xe8]), { opcode: 8, mask: true }), frame('after')]))
-
-    expect(passed().equals(before)).toBe(true)
-    expect(events.at(-1)).toBe('close')
-  })
-
-  test('streams a large payload across chunks without waiting for its end', () => {
-    const { feed, passed } = filter()
-    const big = frame(Buffer.alloc(200_000, 7), { mask: true })
-
-    feed(big.subarray(0, 50_000))
-    expect(passed().length).toBe(50_000)
-    feed(big.subarray(50_000))
-
-    expect(passed().equals(big)).toBe(true)
-  })
-
-  test('finds a close frame split at every byte boundary', () => {
-    const text = frame('hello', { mask: true })
-    const close = frame(Buffer.from([0x03, 0xe8, 0x62, 0x79, 0x65]), { opcode: 8, mask: true })
-    const stream = Buffer.concat([text, close])
-    for (let cut = 1; cut < stream.length; cut++) {
-      const { feed, passed, events } = filter()
-      feed(stream.subarray(0, cut))
-      feed(stream.subarray(cut))
-      expect({ cut, passed: passed().equals(text), closed: events.at(-1) }).toEqual({
-        cut,
-        passed: true,
-        closed: 'close',
-      })
+      // then only the close frame is gone, and it was reported once
+      expect(Buffer.concat(out).equals(Buffer.concat([text, ping]))).toBe(true)
+      expect(closes).toBe(1)
     }
-  })
-
-  test('passes a stream without a close frame on unchanged', () => {
-    const { feed, passed, events } = filter()
-    const stream = Buffer.concat([frame('x', { mask: true }), frame('y', { opcode: 2, mask: true })])
-
-    feed(stream)
-
-    expect(passed().equals(stream)).toBe(true)
-    expect(events).not.toContain('close')
   })
 })

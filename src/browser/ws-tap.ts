@@ -68,47 +68,42 @@ export function createTextMessageTap(onText: (text: string) => void, maxMessageB
   }
 }
 
-const CLOSE_OPCODE = 8
-
-// Passes one direction of a WebSocket byte stream on unchanged, except its close frame: `onClose` runs in its
-// place, after everything before it was passed on, and nothing after it is. Payloads stream through unbuffered;
-// only a partial frame header, or a close frame (at most 125 payload bytes), waits for the next chunk.
-export function createCloseFrameFilter(pass: (bytes: Buffer) => void, onClose: () => void): (chunk: Buffer) => void {
+// Passes a WebSocket byte stream through with its close frames removed, calling `onClose` for each. Bytes go out
+// as they arrive; only an incomplete frame header waits for the next chunk.
+export function createCloseFrameFilter(onClose: () => void): (chunk: Buffer) => Buffer {
   let pending: Buffer = Buffer.alloc(0)
-  let payloadLeft = 0
-  let closed = false
-
+  let passBytes = 0
+  let dropBytes = 0
   return (chunk) => {
-    if (closed) return
     const data = pending.length === 0 ? chunk : Buffer.concat([pending, chunk])
     pending = Buffer.alloc(0)
+    const kept: Buffer[] = []
     let offset = 0
     while (offset < data.length) {
-      if (payloadLeft > 0) {
-        const passed = Math.min(payloadLeft, data.length - offset)
-        payloadLeft -= passed
-        offset += passed
+      if (passBytes > 0 || dropBytes > 0) {
+        const run = Math.min(passBytes || dropBytes, data.length - offset)
+        if (passBytes > 0) {
+          kept.push(data.subarray(offset, offset + run))
+          passBytes -= run
+        } else dropBytes -= run
+        offset += run
         continue
       }
       const header = readFrameHeader(data, offset)
-      const isClose = header?.opcode === CLOSE_OPCODE
-      if (header === undefined || (isClose && data.length - offset < header.headerBytes + header.length)) {
+      if (header === undefined) {
         pending = Buffer.from(data.subarray(offset))
         break
       }
-      if (isClose) {
-        if (offset > 0) pass(data.subarray(0, offset))
-        closed = true
+      if (header.opcode === CLOSE_OPCODE) {
+        dropBytes = header.headerBytes + header.length
         onClose()
-        return
-      }
-      offset += header.headerBytes
-      payloadLeft = header.length
+      } else passBytes = header.headerBytes + header.length
     }
-    const passTo = data.length - pending.length
-    if (passTo > 0) pass(data.subarray(0, passTo))
+    return kept.length === 1 ? kept[0]! : Buffer.concat(kept)
   }
 }
+
+const CLOSE_OPCODE = 8
 
 type FrameHeader = { fin: boolean; opcode: number; length: number; mask: Buffer | undefined; headerBytes: number }
 

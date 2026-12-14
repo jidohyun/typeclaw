@@ -74,6 +74,12 @@ export {
 } from './bash-sandbox'
 export { buildSandboxEnvPolicy } from './bash-sandbox-env'
 
+import {
+  type BackgroundBashWiring,
+  currentBackgroundBashExec,
+  RUN_IN_BACKGROUND_DESCRIPTION,
+  startBackgroundBash,
+} from './background-bash'
 import { normalizeFileReference } from './file-reference'
 import type { InternalGuard } from './guard-types'
 import { createLoopGuard, type LoopGuard, type LoopGuardDecision } from './loop-guard'
@@ -213,7 +219,7 @@ function createPiBuiltinToolDefinition(name: PiBuiltinToolName, cwd: string): To
       return piCreateReadToolDefinition(cwd)
     case 'bash': {
       const operations = createLocalBashOperations()
-      return piCreateBashToolDefinition(cwd, {
+      const definition: ToolDefinition<any, any, any> = piCreateBashToolDefinition(cwd, {
         // TypeClaw owns the bash environment boundary, so disable Pi session
         // metadata rather than bypassing the spawn hook. Bracket the real
         // process at the operation boundary: only there can memory.events be
@@ -225,7 +231,22 @@ function createPiBuiltinToolDefinition(name: PiBuiltinToolName, cwd: string): To
           async exec(command, dir, options) {
             options.signal?.throwIfAborted()
             const before = readOomEvents()
-            const result = await operations.exec(command, dir, options)
+            const background = currentBackgroundBashExec()
+            background?.started()
+            const result = await operations.exec(
+              command,
+              dir,
+              background === undefined
+                ? options
+                : {
+                    ...options,
+                    onData: (data) => {
+                      background.onData(data)
+                      options.onData(data)
+                    },
+                  },
+            )
+            if (background !== undefined && result.exitCode !== null) background.exitCode = result.exitCode
             const note =
               result.exitCode === null
                 ? null
@@ -238,6 +259,16 @@ function createPiBuiltinToolDefinition(name: PiBuiltinToolName, cwd: string): To
           },
         },
       })
+      // Pi's execute reads only `command`/`timeout`; `run_in_background` is
+      // consumed by wrapBuiltinToolDefinition before the call reaches it.
+      return {
+        ...definition,
+        description: `${definition.description} ${RUN_IN_BACKGROUND_DESCRIPTION}`,
+        parameters: Type.Object({
+          ...definition.parameters.properties,
+          run_in_background: Type.Optional(Type.Boolean({ description: RUN_IN_BACKGROUND_DESCRIPTION })),
+        }),
+      }
     }
     case 'edit':
       // Same writer as `write`, so an edit of typeclaw.json or cron.json gets the
@@ -345,6 +376,9 @@ export type WrapSystemToolOptions = {
   bashSandboxBoundary?: BashSandboxBoundary
   realProcDependencyCheck?: typeof commandNeedsRealProc
   remediations?: RemediationRegistry
+  // When present, bash accepts `run_in_background`. Absent (one-shot sessions
+  // with no completion delivery), that flag fails the call with a clear error.
+  backgroundBash?: BackgroundBashWiring
   // A dispatcher system tool (mcp_call) forwards a nested payload to a target
   // chosen at call time, so its operand declarations are not knowable from the
   // static tool definition the way a plugin tool's are. This seam resolves them
@@ -651,7 +685,7 @@ export function wrapBuiltinToolDefinition<TParams extends TSchema, TDetails = un
   tool: ToolDefinition<TParams, TDetails, TState>,
   opts: WrapSystemToolOptions,
 ): ToolDefinition<TParams, TDetails, TState> {
-  return piDefineTool({
+  const wrapped = piDefineTool({
     ...tool,
     parameters: withGuardAcknowledgements(tool.name, tool.parameters, opts.guards ?? []),
     async execute(toolCallId, params, signal, onUpdate, ctx) {
@@ -1091,6 +1125,34 @@ export function wrapBuiltinToolDefinition<TParams extends TSchema, TDetails = un
       }
     },
   })
+  if (tool.name !== 'bash') return wrapped
+  return {
+    ...wrapped,
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (!isRecord(params) || !('run_in_background' in params)) {
+        return wrapped.execute(toolCallId, params, signal, onUpdate, ctx)
+      }
+      const { run_in_background: background, ...rest } = params
+      const foregroundParams = rest as Static<TParams>
+      if (background !== true) return wrapped.execute(toolCallId, foregroundParams, signal, onUpdate, ctx)
+      if (opts.backgroundBash === undefined) {
+        throw new Error(
+          'run_in_background is not available in this session because nothing here can deliver its completion; run the command in the foreground.',
+        )
+      }
+      const result = await startBackgroundBash({
+        wiring: opts.backgroundBash,
+        sessionId: opts.sessionId,
+        command: typeof rest.command === 'string' ? rest.command : '',
+        origin: opts.getOrigin?.(),
+        permissions: opts.permissions,
+        ...(typeof rest.timeout === 'number' && rest.timeout > 0 ? { timeoutSeconds: rest.timeout } : {}),
+        ...(signal !== undefined ? { callerSignal: signal } : {}),
+        run: (jobSignal) => wrapped.execute(toolCallId, foregroundParams, jobSignal, undefined, ctx),
+      })
+      return { content: result.content, details: result.details as TDetails }
+    },
+  }
 }
 
 function toErrorResult(error: unknown): ToolResult {
@@ -1143,7 +1205,7 @@ async function runToolAfterOnError(
 ): Promise<unknown> {
   const errorResult = toErrorResult(error)
   if (isRecord(context.details)) errorResult.details = { ...context.details, ...(errorResult.details as object) }
-  await runToolAfterSafely(opts, tool, callId, errorResult, context.completeOutput)
+  await runToolAfterSafely(opts, tool, callId, errorResult, context.completeOutput, true)
   return errorWithResultText(error, errorResult)
 }
 
@@ -1164,6 +1226,7 @@ async function runToolAfterSafely(
   callId: string,
   result: ToolResult,
   completeOutput?: string,
+  isError?: true,
 ): Promise<void> {
   try {
     await opts.hooks.runToolAfter({
@@ -1172,6 +1235,7 @@ async function runToolAfterSafely(
       callId,
       result,
       ...(completeOutput !== undefined ? { completeOutput } : {}),
+      ...(isError ? { isError } : {}),
     })
   } catch {
     // intentionally ignored: never mask the originating tool error

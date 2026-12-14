@@ -39,12 +39,24 @@ export function authorityOrigin(origin: SessionOrigin | undefined): unknown {
   }
 }
 
+// Direct bash rechecks typeclaw.json and cron.json against the managed-config
+// guards after each call; raw cells in a persistent kernel cannot be rechecked
+// that way. So only a role no security guard can block keeps a writable agent
+// root here. Other roles get the confined root and still change config through
+// tool.write, tool.edit and tool.bash, which keep their guards.
+function holdsEverySecurityBypass(permissions: PermissionService, origin: SessionOrigin | undefined): boolean {
+  return ['security.bypass.low', 'security.bypass.medium', 'security.bypass.high'].every((permission) =>
+    permissions.has(origin, permission),
+  )
+}
+
 export function createSandboxedCodemodeKernel(options: {
   readonly getGithubSelf?: GetGithubSelf
   readonly agentDir: string
   readonly sessionId: string
   readonly permissions: PermissionService
   readonly getOrigin: () => SessionOrigin | undefined
+  readonly readOnly?: boolean
 }): CodemodeKernel {
   return new CodemodeKernel(async () => {
     const origin = options.getOrigin()
@@ -52,6 +64,8 @@ export function createSandboxedCodemodeKernel(options: {
     const prepared = await prepareBashSandbox({
       getGithubSelf: options.getGithubSelf,
       command: `exec ${shellQuote(process.execPath)} --no-install ${shellQuote(entry)}`,
+      confineAgentRoot: !holdsEverySecurityBypass(options.permissions, origin),
+      readOnly: options.readOnly,
       agentDir: options.agentDir,
       sessionId: options.sessionId,
       permissions: options.permissions,

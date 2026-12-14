@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
@@ -14,6 +14,7 @@ import { createChannelRouter, type ChannelManager, type ChannelManagerOptions } 
 import { InboundJournal } from '@/channels/inbound-journal'
 import { defaultHistoryConfig } from '@/channels/schema'
 import { channelKeyId } from '@/channels/types'
+import { getCodingAgentService } from '@/coding-agent'
 import { __resetConfigForTesting, reloadConfig } from '@/config/config'
 import type { CronFile, CronJob, LoadCronResult, Scheduler } from '@/cron'
 import { createPermissionService } from '@/permissions'
@@ -21,7 +22,7 @@ import { exportGithubCliStoreForAgent, SecretsBackend } from '@/secrets'
 import type { SessionFactory } from '@/sessions'
 import { rmTempDir } from '@/test-helpers/rm-temp-dir'
 import type { TuiOptions } from '@/tui'
-import type { TunnelManager, TunnelManagerOptions } from '@/tunnels'
+import { createTunnelManager, type TunnelManager, type TunnelManagerOptions } from '@/tunnels'
 import { WatchStore } from '@/watches/store'
 import { createWatchTool } from '@/watches/tool'
 
@@ -671,6 +672,45 @@ describe('startAgent', () => {
     expect(stopped).toBe(1)
   })
 
+  test('a rejecting coding-agent disposer still stops the tunnel before releasing its relay', async () => {
+    const events: string[] = []
+    const stopping = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    running = await startAgent({
+      port: 0,
+      attachTui: false,
+      cwd: testCwd,
+      loadCron: noCron,
+      runtimeTunnels: async () => ({
+        tunnels: [],
+        routePath: () => undefined,
+        stop: () => {
+          events.push('relay')
+        },
+      }),
+      createTunnelManager: (options) => ({
+        ...createTunnelManager(options),
+        async stop() {
+          stopping.resolve()
+          await finish.promise
+          events.push('tunnel')
+        },
+      }),
+    })
+    const failure = spyOn(getCodingAgentService(testCwd), 'stop').mockRejectedValue(new Error('teardown failed'))
+    try {
+      const stopped = Promise.resolve(running.stop()).catch((error: unknown) => error)
+      await stopping.promise
+      expect(events).toEqual([])
+      finish.resolve()
+      expect(await stopped).toEqual(new Error('teardown failed'))
+      expect(events).toEqual(['tunnel', 'relay'])
+    } finally {
+      finish.resolve()
+      failure.mockRestore()
+    }
+  })
+
   test('a second agent boot failure leaves a running agent fetch observer intact', async () => {
     // given a running agent A whose boot installed the codex fetch observer
     running = await startAgent({ port: 0, attachTui: false, cwd: testCwd, loadCron: noCron })
@@ -812,7 +852,7 @@ describe('startAgent', () => {
 
   test('starts scheduler when cron.json has jobs', async () => {
     const file: CronFile = {
-      jobs: [{ id: 'j', schedule: '* * * * *', kind: 'prompt', prompt: 'x', enabled: true }],
+      jobs: [{ id: 'j', schedule: '* * * * *', kind: 'prompt', selfRevise: true, prompt: 'x', enabled: true }],
     }
     const loadCron: LoadCronFn = async () => ({ ok: true, file }) as LoadCronResult
     let started = false
@@ -884,7 +924,7 @@ describe('startAgent', () => {
   test('passes onFire to the scheduler factory; firing publishes a kind:cron message to the stream', async () => {
     // given
     const file: CronFile = {
-      jobs: [{ id: 'job-x', schedule: '* * * * *', kind: 'prompt', prompt: 'x', enabled: true }],
+      jobs: [{ id: 'job-x', schedule: '* * * * *', kind: 'prompt', selfRevise: true, prompt: 'x', enabled: true }],
     }
     const loadCron: LoadCronFn = async () => ({ ok: true, file }) as LoadCronResult
     let captured: ((job: CronJob) => void) | null = null
@@ -1306,6 +1346,7 @@ describe('startAgent bundled memory plugin (dreaming cron)', () => {
         schedule: '0 4 * * *',
         enabled: true,
         kind: 'prompt',
+        selfRevise: true,
         prompt: '(internal)',
         subagent: 'dreaming',
         payload: { agentDir },
