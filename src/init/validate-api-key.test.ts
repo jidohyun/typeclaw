@@ -340,7 +340,8 @@ describe('drift guard', () => {
     // Inception serves /v1/models publicly and has no authenticated GET, so a
     // probe would accept any string.
     // EXAONE documents no models endpoint to probe.
-    const noAuthenticatedProbe = new Set<KnownProviderId>(['inception', 'exaone'])
+    // ccapi serves only /anthropic/v1/messages, so a check would spend a request.
+    const noAuthenticatedProbe = new Set<KnownProviderId>(['inception', 'exaone', 'ccapi'])
     const apiKeyProviders = (Object.keys(KNOWN_PROVIDERS) as KnownProviderId[]).filter(
       (id) => supportsApiKey(KNOWN_PROVIDERS[id]) && !noAuthenticatedProbe.has(id),
     )

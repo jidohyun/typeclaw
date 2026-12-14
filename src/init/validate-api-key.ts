@@ -39,6 +39,8 @@ const PROVIDER_PROBE: Partial<Record<KnownProviderId, Probe>> = {
   opengateway: { url: 'https://apis.opengateway.ai/v1/me', authHeader: 'bearer', successShape: 'json-object' },
   // Quotio's /v1/models answers 401 without a valid client key.
   quotio: { url: 'https://quotio.mengmota.com/v1/models', authHeader: 'bearer' },
+  // ccapi has no probe: it serves only /anthropic/v1/messages, so a key can be
+  // checked only by spending a request.
   // inception has no probe: its /v1/models is public and returns 200 for any
   // key, so probing it would vouch for garbage.
   // exaone has no probe: the platform documents only /v1/chat/completions, and an
@@ -210,6 +212,8 @@ export const API_KEY_DASHBOARD_URL: Partial<Record<KnownProviderId, string>> = {
   opengateway: 'https://opengateway.ai/docs/reference/guides/authentication',
   // Client keys are issued from the gateway's management panel.
   quotio: 'https://quotio.mengmota.com/management.html',
+  // Keys are issued by the gateway's operator; its docs list the endpoints.
+  ccapi: 'https://ccapi.labs.mengmota.com/docs',
   inception: 'https://platform.inceptionlabs.ai',
   // The overview page hosts the "Get an API Key" entry point; there is no
   // separate console host.

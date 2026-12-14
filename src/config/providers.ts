@@ -1554,6 +1554,54 @@ export const KNOWN_PROVIDERS = {
       },
     },
   },
+  // ccapi, a self-hosted Anthropic-compatible gateway that serves
+  // subscription-backed Claude models over the Messages API at `/anthropic`,
+  // with x-api-key auth (a key there names a pool of seats). A separate id from
+  // `anthropic` so an agent can chain it with the direct Anthropic API or with an
+  // `anthropic` provider already moved by ANTHROPIC_BASE_URL. The base URL is
+  // overridable with CCAPI_BASE_URL.
+  ccapi: {
+    id: 'ccapi',
+    name: 'ccapi (Anthropic-compatible gateway)',
+    baseUrl: 'https://ccapi.labs.mengmota.com/anthropic',
+    auth: ['api-key'],
+    apiKeyEnv: 'CCAPI_API_KEY',
+    oauthProviderId: null,
+    models: {
+      // Same transport and controls as anthropic/claude-opus-5-5 (adaptive
+      // thinking only, effort through the mid-conversation control). Cost is the
+      // Anthropic list price, an API-equivalent figure: the gateway bills by
+      // subscription, not per token.
+      'claude-opus-5-5': {
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5 (ccapi)',
+        api: 'anthropic-messages',
+        provider: 'ccapi',
+        baseUrl: 'https://ccapi.labs.mengmota.com/anthropic',
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+        contextWindow: 1000000,
+        maxTokens: 128000,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'xhigh',
+          max: 'max',
+        },
+        compat: {
+          supportsMidConvoEffort: true,
+          supportsMidConvoSystemMessages: true,
+          supportsMidConvoToolChanges: true,
+          forceAdaptiveThinking: true,
+          supportsTemperature: false,
+        },
+      },
+    },
+  },
   // Inception (Mercury diffusion LLMs) official API. OpenAI-compatible
   // /v1/chat/completions with Bearer auth, so it goes through pi-ai's
   // `openai-completions` adapter with a custom baseUrl. api-key only.
@@ -1890,6 +1938,11 @@ export const KNOWN_PROVIDER_VENDORS = {
     id: 'quotio',
     name: 'Quotio',
     providers: ['quotio'],
+  },
+  ccapi: {
+    id: 'ccapi',
+    name: 'ccapi',
+    providers: ['ccapi'],
   },
 } as const satisfies Record<string, KnownProviderVendor>
 

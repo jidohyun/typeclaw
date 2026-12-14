@@ -58,6 +58,13 @@ describe('addProvider', () => {
     expect(Object.keys(await readSecretsProviders())).toContain('quotio')
   })
 
+  test('accepts an api_key credential for the ccapi gateway', async () => {
+    const result = addProvider(root, 'ccapi', { type: 'api_key', key: 'sk-ccapi-test' })
+    expect(result.ok).toBe(true)
+    expect(isProviderConfigured(root, 'ccapi')).toBe(true)
+    expect(Object.keys(await readSecretsProviders())).toContain('ccapi')
+  })
+
   test('refuses when the provider already has an entry', () => {
     const result = addProvider(root, 'fireworks', { type: 'api_key', key: 'fw_other' })
     expect(result.ok).toBe(false)
