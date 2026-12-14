@@ -288,6 +288,21 @@ describe('resolveModel', () => {
     expect(parsed.models.audit?.refs.map(String)).toEqual(['quotio/gpt-6-astra', 'openai/gpt-6-astra'])
   })
 
+  test('ccapi opus keeps the anthropic opus-5-5 thinking controls', () => {
+    const viaGateway = resolveModel('ccapi/claude-opus-5-5')
+    const direct = resolveModel('anthropic/claude-opus-5-5')
+    expect(viaGateway.provider).toBe('ccapi')
+    expect(viaGateway.thinkingLevelMap).toEqual(direct.thinkingLevelMap)
+    expect(viaGateway.compat).toEqual(direct.compat)
+  })
+
+  test('a chain of ccapi opus then gemini passes config validation', () => {
+    const parsed = configSchema.parse({
+      models: { default: { models: ['ccapi/claude-opus-5-5', 'google/gemini-4-neon'], thinkingLevel: 'high' } },
+    })
+    expect(parsed.models.default.refs.map(String)).toEqual(['ccapi/claude-opus-5-5', 'google/gemini-4-neon'])
+  })
+
   test('synthesizes a custom model from the provider transport with safe defaults', () => {
     const model = resolveModel('openai/gpt-6-live')
     expect(model).toMatchObject({
