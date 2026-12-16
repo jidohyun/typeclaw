@@ -214,6 +214,7 @@ export const API_KEY_DASHBOARD_URL: Partial<Record<KnownProviderId, string>> = {
   quotio: 'https://quotio.mengmota.com/management.html',
   // Keys are issued by the gateway's operator; its docs list the endpoints.
   ccapi: 'https://ccapi.labs.mengmota.com/docs',
+  thefarmer: 'https://ccapi.labs.mengmota.com/docs',
   inception: 'https://platform.inceptionlabs.ai',
   // The overview page hosts the "Get an API Key" entry point; there is no
   // separate console host.

@@ -22,6 +22,8 @@ export const PROVIDER_BASE_URL_ENV = {
   // The ccapi gateway's own URL, so it can coexist with an `anthropic` provider
   // that ANTHROPIC_BASE_URL points elsewhere.
   ccapi: 'CCAPI_BASE_URL',
+  // thefarmer reaches the same gateway with its own key and its own override.
+  thefarmer: 'THEFARMER_BASE_URL',
 } as const satisfies Partial<Record<KnownProviderId, string>>
 
 type OverridableProviderId = keyof typeof PROVIDER_BASE_URL_ENV

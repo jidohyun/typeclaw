@@ -296,6 +296,14 @@ describe('resolveModel', () => {
     expect(viaGateway.compat).toEqual(direct.compat)
   })
 
+  test('a chain of thefarmer then ccapi opus keeps the opus controls and validates', () => {
+    expect(resolveModel('thefarmer/claude-opus-5-5').compat).toEqual(resolveModel('ccapi/claude-opus-5-5').compat)
+    const parsed = configSchema.parse({
+      models: { default: { models: ['thefarmer/claude-opus-5-5', 'ccapi/claude-opus-5-5'], thinkingLevel: 'high' } },
+    })
+    expect(parsed.models.default.refs.map(String)).toEqual(['thefarmer/claude-opus-5-5', 'ccapi/claude-opus-5-5'])
+  })
+
   test('a chain of ccapi opus then gemini passes config validation', () => {
     const parsed = configSchema.parse({
       models: { default: { models: ['ccapi/claude-opus-5-5', 'google/gemini-4-neon'], thinkingLevel: 'high' } },

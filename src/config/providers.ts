@@ -1602,6 +1602,53 @@ export const KNOWN_PROVIDERS = {
       },
     },
   },
+  // thefarmer: the same ccapi gateway reached with a second key, an alias for the
+  // thefarmer CLB seats (capped at a few sessions and requests per minute). A
+  // separate id so a chain can try it before `ccapi` and fall over to the ccapi
+  // provider's own key when the cap answers 429. The base URL is overridable
+  // with THEFARMER_BASE_URL.
+  thefarmer: {
+    id: 'thefarmer',
+    name: 'thefarmer (ccapi gateway, thefarmer key)',
+    baseUrl: 'https://ccapi.labs.mengmota.com/anthropic',
+    auth: ['api-key'],
+    apiKeyEnv: 'THEFARMER_API_KEY',
+    oauthProviderId: null,
+    models: {
+      // Same transport and controls as anthropic/claude-opus-5-5 (adaptive
+      // thinking only, effort through the mid-conversation control). Cost is the
+      // Anthropic list price, an API-equivalent figure: the gateway bills by
+      // subscription, not per token.
+      'claude-opus-5-5': {
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5 (thefarmer)',
+        api: 'anthropic-messages',
+        provider: 'thefarmer',
+        baseUrl: 'https://ccapi.labs.mengmota.com/anthropic',
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+        contextWindow: 1000000,
+        maxTokens: 128000,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'xhigh',
+          max: 'max',
+        },
+        compat: {
+          supportsMidConvoEffort: true,
+          supportsMidConvoSystemMessages: true,
+          supportsMidConvoToolChanges: true,
+          forceAdaptiveThinking: true,
+          supportsTemperature: false,
+        },
+      },
+    },
+  },
   // Inception (Mercury diffusion LLMs) official API. OpenAI-compatible
   // /v1/chat/completions with Bearer auth, so it goes through pi-ai's
   // `openai-completions` adapter with a custom baseUrl. api-key only.
@@ -1943,6 +1990,11 @@ export const KNOWN_PROVIDER_VENDORS = {
     id: 'ccapi',
     name: 'ccapi',
     providers: ['ccapi'],
+  },
+  thefarmer: {
+    id: 'thefarmer',
+    name: 'thefarmer',
+    providers: ['thefarmer'],
   },
 } as const satisfies Record<string, KnownProviderVendor>
 

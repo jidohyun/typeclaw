@@ -43,6 +43,18 @@ describe('applyModelRuntimeOverrides', () => {
     )
   })
 
+  test('thefarmer uses the ccapi gateway with its own override, apart from ccapi', () => {
+    const ref = 'thefarmer/claude-opus-5-5' as KnownModelRef
+    const model = resolveModel(ref)
+    expect(model).toMatchObject({ provider: 'thefarmer', baseUrl: 'https://ccapi.labs.mengmota.com/anthropic', api: 'anthropic-messages' })
+    expect(applyModelRuntimeOverrides(model, ref, { CCAPI_BASE_URL: 'https://other.example' }).baseUrl).toBe(
+      'https://ccapi.labs.mengmota.com/anthropic',
+    )
+    expect(applyModelRuntimeOverrides(model, ref, { THEFARMER_BASE_URL: 'https://gw.example/anthropic' }).baseUrl).toBe(
+      'https://gw.example/anthropic',
+    )
+  })
+
   test('overrides anthropic baseUrl when ANTHROPIC_BASE_URL is set', () => {
     const model = resolveModel(ANTHROPIC_REF)
     const result = applyModelRuntimeOverrides(model, ANTHROPIC_REF, {

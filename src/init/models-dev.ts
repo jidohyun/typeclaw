@@ -55,6 +55,7 @@ const PROVIDER_TO_MODELS_DEV: Record<KnownProviderId, string | null> = {
   // Self-hosted gateway: no models.dev catalog; surface the curated record.
   quotio: null,
   ccapi: null,
+  thefarmer: null,
   // models.dev's `inception` catalog lists only Mercury 2 / 2.5 / Edit 2, which
   // are retired for new users or don't serve chat. Surface the curated
   // Mercury 3 record alone.
