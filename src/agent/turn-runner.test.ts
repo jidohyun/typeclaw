@@ -230,10 +230,10 @@ describe('promptPersistentTurnWithFallback', () => {
     expect(toolStarts).toBe(0)
   })
 
-  test('does not advance for non-throttle soft errors', async () => {
+  test('does not advance to a same-account ref for non-throttle soft errors', async () => {
     const fake = fakeSession(['soft-billing'])
     const result = await promptPersistentTurnWithFallback({
-      refs: [REF_A, REF_B],
+      refs: [REF_A, 'openai/gpt-5.4' as ModelRef],
       currentModelRef: REF_A,
       session: fake.session,
       text: 'hello',

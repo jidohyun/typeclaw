@@ -175,14 +175,20 @@ const TRANSPORT_FAILURE =
   /provider[_ -]?transport[_ -]?failure|(?:websocket|ws)(?: connection)?(?:(?: was| is)? closed|.*failed)|expected 101|session expired|incomplete json segment|socket connection was closed unexpectedly/i
 
 // Auth failure: the provider rejected our credentials (bad/expired/missing API
-// key or token, 401/403, failed authentication). Account-wide — a different ref shares the
-// same credential problem — so this is BOTH a redacted safe-message class (a
-// 401 body can carry a Bearer token) AND a NON_FAILOVER_FAULT reason. Shared as
-// one constant so the two uses can never drift: previously the safe-message copy
-// matched `api key ... expired` but the failover copy didn't, letting
-// `session expired: api key expired` wrongly fail over past the auth guard.
+// key or token, 401/403, failed authentication, Anthropic's `permission_error`).
+// Account-wide — every ref on the same provider shares the credential problem —
+// so this is BOTH a redacted safe-message class (a 401 body can carry a Bearer
+// token) AND a NON_FAILOVER_FAULT reason. Shared as one constant so the two uses
+// can never drift: previously the safe-message copy matched `api key ... expired`
+// but the failover copy didn't, letting `session expired: api key expired`
+// wrongly fail over past the auth guard. A ref on a DIFFERENT provider has its
+// own credential; the turn drivers fail over to it (see isAccountScopedFault).
 const AUTH_FAULT =
-  /\b(401|403|unauthori[sz]ed|forbidden|access denied|invalid[_ -]?api[_ -]?key|api key.*(?:invalid|expired|missing)|(?:access|session)[_ -]?token(?:(?:[_ -]+)(?:has|is))?[_ -]+expired|authentication(?: failed|[_ -]?error)|invalid bearer)\b/i
+  /\b(401|403|unauthori[sz]ed|forbidden|access denied|permission_error|invalid[_ -]?api[_ -]?key|api key.*(?:invalid|expired|missing)|(?:access|session)[_ -]?token(?:(?:[_ -]+)(?:has|is))?[_ -]+expired|authentication(?: failed|[_ -]?error)|invalid bearer)\b/i
+
+// Billing/quota failure: the provider account is out of credit or quota, or is
+// inactive. Account-wide in the same sense as AUTH_FAULT.
+const BILLING_FAULT = /insufficient.*(?:quota|credit|fund|balance)|\bquota\b|billing|payment|account is not active/i
 
 // Unsupported-or-misspelled MODEL id specifically. Codex returns
 // `{"type":"invalid_request_error","message":"The 'gpt-5.6' model is not
@@ -297,8 +303,11 @@ function toSafeMessage(raw: string): string {
 const THROTTLE_OR_OVERLOAD =
   /overloaded|server_is_overloaded|service.?unavailable|rate.?limit|rate.?limited|too many requests|\b(?:429|503)\b/i
 
-// Account-wide faults that must SURFACE, never fail over: switching refs can't
-// help (same account) and would mask a config error the operator must fix. This
+// Faults a ref-agnostic predicate must never fail over on: switching to another
+// ref on the same account can't help and would mask a config error the operator
+// must fix. Auth and billing are scoped to one provider's account, so the turn
+// drivers, which know the next ref, still fail over to a ref on a different
+// provider (isAccountScopedFault); the rest are payload/local faults. This
 // is checked BEFORE the throttle match because providers often pair a `429`
 // status with a quota/billing/auth reason (e.g. `429 insufficient quota`) — the
 // status code alone must not force a pointless failover. The auth arm reuses the
@@ -307,7 +316,7 @@ const THROTTLE_OR_OVERLOAD =
 // model-independent, so every ref (and a same-ref replay) would fail the same
 // way — and it must never count as provider throttling.
 const NON_FAILOVER_FAULT = new RegExp(
-  `${LOCAL_PRE_REQUEST_FAILURE.source}|${INVALID_MODEL.source}|${INVALID_REQUEST.source}|\\bcyber_policy\\b|insufficient.*(?:quota|credit|fund|balance)|\\bquota\\b|billing|payment|account is not active|${AUTH_FAULT.source}`,
+  `${LOCAL_PRE_REQUEST_FAILURE.source}|${INVALID_MODEL.source}|${INVALID_REQUEST.source}|\\bcyber_policy\\b|${BILLING_FAULT.source}|${AUTH_FAULT.source}`,
   'i',
 )
 
@@ -334,12 +343,23 @@ export function isObserverTtfbTimeout(raw: string): boolean {
 // timeout, or a transport/session failure. A stall or a dropped session is as
 // transient as an overload and another ref (its own session/transport) may well
 // succeed, so it must fail OVER before the caller surfaces a failure notice.
-// Account-wide faults (billing/quota/auth) are excluded up front — a different
-// ref shares the same account problem, so switching can't help.
+// Account-wide faults (billing/quota/auth) are excluded up front — whether they
+// are worth failing over depends on the next ref's provider, which this
+// predicate can't see; the drivers decide that via isAccountScopedFault.
 export function isFailoverWorthy(raw: string): boolean {
   if (CONTEXT_OVERFLOW.test(raw)) return false
   if (NON_FAILOVER_FAULT.test(raw)) return false
   return isThrottleOrOverload(raw) || OBSERVER_TIMEOUT.test(raw) || TRANSPORT_FAILURE.test(raw)
+}
+
+// An auth/permission or billing/quota rejection of the provider account behind a
+// ref. Every ref on that provider shares the credential (and origin), so the
+// turn drivers skip them, but a ref on a different provider has its own account
+// and is worth failing over to. A local pre-request failure or a context
+// overflow that merely echoes such words is not an account fault.
+export function isAccountScopedFault(raw: string): boolean {
+  if (LOCAL_PRE_REQUEST_FAILURE.test(raw) || CONTEXT_OVERFLOW.test(raw)) return false
+  return AUTH_FAULT.test(raw) || BILLING_FAULT.test(raw)
 }
 
 // Transient network / upstream 5xx signals that a same-model replay may clear.
