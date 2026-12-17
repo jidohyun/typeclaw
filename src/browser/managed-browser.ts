@@ -122,7 +122,9 @@ export async function startManagedBrowser(options: {
       // The observer itself connects through the relay. Start it only after
       // actual use so its own connection cannot wake an idle Chrome.
       observer ??= sessions.observe(cdpUrl)
-      logger.info(`managed browser ready (binary: ${browser.binary ?? 'chrome'}, engines: ${browser.engines.join(', ') || 'none'})`)
+      logger.info(
+        `managed browser ready (binary: ${browser.binary ?? 'chrome'}, engines: ${browser.engines.join(', ') || 'none'})`,
+      )
       if (bskHome !== undefined) {
         bskLifetime = signal
         void reportBrowserSkill(bskHome, logger, signal)
