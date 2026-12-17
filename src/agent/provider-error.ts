@@ -193,10 +193,11 @@ const BILLING_FAULT = /insufficient.*(?:quota|credit|fund|balance)|\bquota\b|bil
 // Unsupported-or-misspelled MODEL id specifically. Codex returns
 // `{"type":"invalid_request_error","message":"The 'gpt-5.6' model is not
 // supported when using Codex with a ChatGPT account."}` for a model that isn't
-// in the account's catalog. This is account/config-wide: retrying or failing
-// over to another ref can't fix a bad `models` entry, so it is BOTH a redacted
-// safe-message class (an actionable "check your model config" notice, not the
-// generic one) AND a NON_FAILOVER_FAULT reason. Shared as one constant so the
+// in the account's catalog. Retrying the same ref can't fix a bad `models`
+// entry, so it is BOTH a redacted safe-message class (an actionable "check your
+// model config" notice, not the generic one) AND a NON_FAILOVER_FAULT reason for
+// the ref-agnostic predicates; the turn drivers still fail over past the one
+// broken ref (isModelRouteFault). Shared as one constant so the
 // two uses can't drift (mirrors AUTH_FAULT). Matched against the raw JSON body:
 // pi-ai's Codex adapter can't lift the nested `error.message` and stringifies
 // the whole event, so the text is the raw payload.
@@ -360,6 +361,17 @@ export function isFailoverWorthy(raw: string): boolean {
 export function isAccountScopedFault(raw: string): boolean {
   if (LOCAL_PRE_REQUEST_FAILURE.test(raw) || CONTEXT_OVERFLOW.test(raw)) return false
   return AUTH_FAULT.test(raw) || BILLING_FAULT.test(raw)
+}
+
+// The provider behind a ref does not serve that model id (`model_not_found`,
+// a gateway's "unknown provider for model"). Only that ref is broken: another
+// ref names a different model or provider and may well be served, so the turn
+// drivers fail over past it instead of surfacing the model-config notice while
+// a working ref is still configured. The notice still surfaces when no other
+// ref remains.
+export function isModelRouteFault(raw: string): boolean {
+  if (LOCAL_PRE_REQUEST_FAILURE.test(raw) || CONTEXT_OVERFLOW.test(raw)) return false
+  return INVALID_MODEL.test(raw)
 }
 
 // Transient network / upstream 5xx signals that a same-model replay may clear.

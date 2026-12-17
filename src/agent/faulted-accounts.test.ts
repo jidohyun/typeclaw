@@ -4,7 +4,12 @@ import type { ModelRef } from '@/config/providers'
 
 import type { AgentSession } from './index'
 import { promptWithFallback } from './model-fallback'
-import { isAccountScopedFault, isFailoverWorthy, wrapTransformContextWithLocalFailureMarker } from './provider-error'
+import {
+  isAccountScopedFault,
+  isFailoverWorthy,
+  isModelRouteFault,
+  wrapTransformContextWithLocalFailureMarker,
+} from './provider-error'
 import { ThrottleCircuit } from './throttle-circuit'
 import { promptPersistentTurnWithFallback } from './turn-runner'
 
@@ -17,6 +22,9 @@ const PERMISSION_ERROR =
   '403 {"type":"error","error":{"type":"permission_error","message":"The client harness could not be verified"}}'
 const QUOTA_ERROR = '429 insufficient_quota: You exceeded your current quota'
 const CONTEXT_OVERFLOW = 'context_length_exceeded'
+const MODEL_NOT_FOUND =
+  'quotio API error (400): {"code":"model_not_found","message":"unknown provider for model gpt-6.3-astra","param":"model","type":"invalid_request_error"}'
+const BAD_PARAMETER = '400 {"type":"invalid_request_error","message":"max_tokens: must be positive"}'
 
 type Listener = (event: { type: string; message?: unknown }) => void
 
@@ -128,7 +136,62 @@ describe('promptPersistentTurnWithFallback account faults', () => {
   })
 })
 
+describe('isModelRouteFault', () => {
+  test('a model id the provider does not serve is a model-route fault', () => {
+    expect(isModelRouteFault(MODEL_NOT_FOUND)).toBe(true)
+    expect(isAccountScopedFault(MODEL_NOT_FOUND)).toBe(false)
+  })
+
+  test('other invalid requests and context overflow are not', () => {
+    expect(isModelRouteFault(BAD_PARAMETER)).toBe(false)
+    expect(isModelRouteFault(`${CONTEXT_OVERFLOW} model_not_found`)).toBe(false)
+  })
+})
+
+describe('promptPersistentTurnWithFallback model-route faults', () => {
+  test('model_not_found fails over to the next ref, even on the same provider', async () => {
+    const { result, loaded } = await runTurn([GATEWAY_OPUS, GATEWAY_SONNET], [MODEL_NOT_FOUND])
+
+    expect(result.success).toBe(true)
+    expect(result.refUsed).toBe(GATEWAY_SONNET)
+    expect(loaded).toEqual([GATEWAY_SONNET])
+  })
+
+  test('model_not_found on the last ref still surfaces', async () => {
+    const { result, prompts } = await runTurn([GATEWAY_OPUS], [MODEL_NOT_FOUND])
+
+    expect(result.success).toBe(false)
+    expect(result.lastError?.message).toBe(MODEL_NOT_FOUND)
+    expect(prompts).toBe(1)
+  })
+
+  test('a non-model invalid request still does not fail over', async () => {
+    const { result, loaded } = await runTurn([GATEWAY_OPUS, OTHER_PROVIDER], [BAD_PARAMETER])
+
+    expect(result.success).toBe(false)
+    expect(loaded).toEqual([])
+  })
+})
+
 describe('promptWithFallback account faults', () => {
+  test('model_not_found fails over to the next ref', async () => {
+    const created: ModelRef[] = []
+    const result = await promptWithFallback({
+      refs: [GATEWAY_OPUS, OTHER_PROVIDER],
+      text: 'hello',
+      shouldFailover: (err) => isFailoverWorthy(err.message),
+      createSessionForRef: async (ref) => {
+        created.push(ref)
+        const fake = scriptedSession(ref === OTHER_PROVIDER ? [] : [MODEL_NOT_FOUND])
+        return { session: fake.session, dispose: async () => {} }
+      },
+    })
+
+    expect(result.success).toBe(true)
+    expect(result.refUsed).toBe(OTHER_PROVIDER)
+    expect(created).toEqual([GATEWAY_OPUS, OTHER_PROVIDER])
+  })
+
   test('skips same-provider refs after an account fault and fails over to a different provider', async () => {
     const created: ModelRef[] = []
     const result = await promptWithFallback({
