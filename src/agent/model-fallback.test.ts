@@ -9,6 +9,7 @@ import { promptWithFallback, resolveFallbackChain } from './model-fallback'
 const REF_A = 'openai/gpt-5.4-nano' as KnownModelRef
 const REF_B = 'fireworks/accounts/fireworks/routers/kimi-k2p6-turbo' as KnownModelRef
 const REF_C = 'zai/glm-4.6' as KnownModelRef
+const REF_A_SAME_ACCOUNT = 'openai/gpt-5.4' as KnownModelRef
 
 function parseModels(models: Record<string, string | string[]>): Models {
   return configSchema.parse({ models }).models
@@ -273,10 +274,10 @@ describe('promptWithFallback shouldFailover gate', () => {
     expect(created).toHaveLength(2)
   })
 
-  test('does NOT advance when the error fails shouldFailover (billing surfaces on ref #1)', async () => {
+  test('does NOT advance to a same-account ref when the error fails shouldFailover (billing surfaces on ref #1)', async () => {
     const created: SessionFake[] = []
     const result = await promptWithFallback({
-      refs: [REF_A, REF_B],
+      refs: [REF_A, REF_A_SAME_ACCOUNT],
       text: 'hello',
       shouldFailover: (err) => /overloaded/i.test(err.message),
       createSessionForRef: async (ref) => {

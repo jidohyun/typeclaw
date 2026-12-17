@@ -1,5 +1,6 @@
 import { providerForModelRef, type ModelRef } from '@/config/providers'
 
+import { FaultedAccounts } from './faulted-accounts'
 import type { AgentSession } from './index'
 import {
   detectProviderError,
@@ -82,6 +83,9 @@ export async function promptPersistentTurnWithFallback(opts: {
   const now = opts.now ?? (() => performance.now())
   const overloadBudget = overloadRetryBudget(opts.retryPolicy)
   const hasNonCodexFallback = opts.refs.some((ref) => !isCodexRef(ref))
+  const faultedAccounts = new FaultedAccounts()
+  const isUsable = (candidate: ModelRef): boolean =>
+    !faultedAccounts.covers(candidate) && isRefUsable(candidate, opts.profile, circuit, hasNonCodexFallback)
   let noHeaderAttempts = 0
   let cumulativeNoProgressMs = 0
   let noProgressEnvelopeExhausted = false
@@ -98,9 +102,10 @@ export async function promptPersistentTurnWithFallback(opts: {
     const ref = opts.refs[i]!
     const codexProviderOpen = isCodexRef(ref) && circuit.isProviderOpen({ profile: opts.profile, ref })
     if (codexProviderOpen && hasNonCodexFallback) continue
-    const isLast = !opts.refs
-      .slice(i + 1)
-      .some((candidate) => isRefUsable(candidate, opts.profile, circuit, hasNonCodexFallback))
+    // An earlier ref on this provider was rejected for auth/billing this turn:
+    // the same account would reject this one too.
+    if (faultedAccounts.covers(ref)) continue
+    const isLast = !opts.refs.slice(i + 1).some(isUsable)
     // The last usable ref remains a safety probe. Codex refs stop being usable
     // together only when the chain has transport-diverse credentials to use.
     if (!isLast && circuit.isOpen({ profile: opts.profile, ref })) continue
@@ -229,6 +234,7 @@ export async function promptPersistentTurnWithFallback(opts: {
       attempts.push(attempt)
       lastError = outcome.error
       if (opts.shouldFailover(outcome.error)) circuit.recordThrottle({ profile: opts.profile, ref })
+      const accountFault = faultedAccounts.record(ref, outcome.error)
       if (isCodexRef(ref) && isObserverTtfbTimeout(outcome.error.message)) {
         circuit.recordProviderTrip({ profile: opts.profile, ref })
       }
@@ -244,16 +250,15 @@ export async function promptPersistentTurnWithFallback(opts: {
       // "is there a ref left worth advancing to" from the post-trip circuit state,
       // so we finish on the CURRENT outcome (throw hard / return soft) instead of
       // falling through the loop and returning success:false for a ref that was
-      // skipped and never attempted.
-      const noUsableCandidateRemains = !opts.refs
-        .slice(i + 1)
-        .some((next) => isRefUsable(next, opts.profile, circuit, hasNonCodexFallback))
+      // skipped and never attempted. The same holds for an account fault that
+      // just made every remaining ref on this provider unusable.
+      const noUsableCandidateRemains = !opts.refs.slice(i + 1).some(isUsable)
       if (
         noProgressEnvelopeExhausted ||
         isLast ||
         codexOnlyProviderOpen ||
         noUsableCandidateRemains ||
-        !canAdvance(outcome.error, activity, opts.shouldFailover)
+        !canAdvance(outcome.error, activity, opts.shouldFailover, accountFault)
       ) {
         if (outcome.kind === 'hard') throw outcome.error
         return { success: false, refUsed: ref, attempts, lastError }
@@ -283,8 +288,16 @@ function classifySoftOutcome(
   return undefined
 }
 
-function canAdvance(error: Error, activity: AttemptActivity, shouldFailover: (err: Error) => boolean): boolean {
-  return shouldFailover(error) && !activity.producedAssistantOutput && !activity.startedToolExecution
+// An account fault advances past the caller's ref-agnostic gate: the remaining
+// usable refs are all on other providers, whose own accounts may well accept.
+function canAdvance(
+  error: Error,
+  activity: AttemptActivity,
+  shouldFailover: (err: Error) => boolean,
+  accountFault: boolean,
+): boolean {
+  if (activity.producedAssistantOutput || activity.startedToolExecution) return false
+  return accountFault || shouldFailover(error)
 }
 
 function isCodexRef(ref: ModelRef): boolean {

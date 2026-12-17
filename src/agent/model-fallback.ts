@@ -2,6 +2,7 @@ import { resolveProfile } from '@/config'
 import type { Models } from '@/config/config'
 import type { KnownModelRef, ModelRef } from '@/config/providers'
 
+import { FaultedAccounts } from './faulted-accounts'
 import type { AgentSession } from './index'
 import { isRetryableSameRef, subscribeProviderErrors } from './provider-error'
 import { RETRIES_PER_REF, sleepBackoff } from './retry-same-ref'
@@ -75,8 +76,9 @@ export async function promptWithFallback<TRef extends FallbackModelRef>(opts: {
   // Gate that decides whether a given failure is worth advancing the chain.
   // Omitted (cron) means "advance on any error" — the original behavior.
   // Interactive callers pass `isThrottleOrOverload` so a one-off real error
-  // (billing, malformed response) surfaces on the active ref instead of
-  // silently switching providers.
+  // (malformed response) surfaces on the active ref instead of silently
+  // switching providers. An auth/billing fault advances regardless, but only
+  // to refs on a different provider (FaultedAccounts).
   shouldFailover?: (err: Error) => boolean
 }): Promise<FallbackPromptResult<TRef>> {
   if (opts.refs.length === 0) {
@@ -84,10 +86,11 @@ export async function promptWithFallback<TRef extends FallbackModelRef>(opts: {
   }
   const failoverGate = opts.shouldFailover ?? (() => true)
   const attempts: FallbackAttempt<TRef>[] = []
+  const faultedAccounts = new FaultedAccounts()
   let lastError: Error | undefined
   for (let i = 0; i < opts.refs.length; i++) {
     const ref = opts.refs[i]!
-    const isLast = i === opts.refs.length - 1
+    if (faultedAccounts.covers(ref)) continue
     // Try this ref, replaying the SAME ref on a transient failure before we give
     // up on it. Cron sessions are cheap and fresh-per-attempt, so a same-ref
     // retry just recreates the session — no state surgery needed.
@@ -98,7 +101,9 @@ export async function promptWithFallback<TRef extends FallbackModelRef>(opts: {
     }
     attempts.push({ ref, outcome: outcome.kind, errorMessage: outcome.error.message })
     lastError = outcome.error
-    const stop = isLast || !failoverGate(outcome.error)
+    const accountFault = faultedAccounts.record(ref, outcome.error)
+    const hasNextRef = opts.refs.slice(i + 1).some((next) => !faultedAccounts.covers(next))
+    const stop = !hasNextRef || !(accountFault || failoverGate(outcome.error))
     if (!stop) opts.onAttemptFailed?.({ ref, outcome: outcome.kind, errorMessage: outcome.error.message })
     // The failed ref's session is spent either way — dispose it. On stop we still
     // hand the caller the (now-disposed) session for its final surface, with a
