@@ -675,9 +675,9 @@ function renderGitAskPassLayer(): string {
 // sharp/libvips pins below stay fixed, and the mismatched sharp platform
 // packages crash at container import ("Could not load the sharp module using
 // the linux-<arch> runtime"). Pinning the version closes that drift.
-export const TRANSFORMERS_VERSION = '4.2.0'
+export const TRANSFORMERS_VERSION = '4.3.2'
 
-// sharp + libvips versions are pinned to what @huggingface/transformers@4.2.0
+// sharp + libvips versions are pinned to what @huggingface/transformers@4.3.2
 // resolves. A future transformers bump that moves sharp must bump
 // TRANSFORMERS_VERSION, `sharp@`, `@img/sharp-linux-*`, and
 // `@img/sharp-libvips-linux-*` together — mismatched sharp/libvips platform
@@ -703,9 +703,9 @@ WORKDIR /
 RUN SHARP_ARCH="$(case "$(uname -m)" in aarch64|arm64) echo arm64 ;; x86_64|amd64) echo x64 ;; *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; esac)" \\
  && bun add \\
       @huggingface/transformers@${TRANSFORMERS_VERSION} \\
-      sharp@0.34.5 \\
-      "@img/sharp-linux-\${SHARP_ARCH}@0.34.5" \\
-      "@img/sharp-libvips-linux-\${SHARP_ARCH}@1.2.4"
+      sharp@0.35.6 \\
+      "@img/sharp-linux-\${SHARP_ARCH}@0.35.6" \\
+      "@img/sharp-libvips-linux-\${SHARP_ARCH}@1.3.5"
 WORKDIR /agent`
 
 // The pinned native executable must live entirely under /usr, which bwrap binds.

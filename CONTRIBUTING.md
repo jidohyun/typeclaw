@@ -4,7 +4,7 @@ Thanks for considering a contribution. This file covers the mechanics of working
 
 ## Requirements
 
-- **Bun** ≥ 1.1 (CI pins 1.4.5; 1.3.x and 1.4.x both work locally)
+- **Bun** ≥ 1.5.0 (CI and the container base pin 1.5.0)
 - **Docker** or **OrbStack** — TypeClaw runs every agent in a container, so you need a working Docker daemon to exercise `typeclaw start`, `tui`, `logs`, `reload`, etc.
 - **Git** ≥ 2.40 — worktrees are how most maintainers juggle branches here. Put them under the gitignored `.worktrees/` at the repo root (`git worktree add .worktrees/<name> -b <branch>`), and run `bun install` inside each one — a fresh worktree has no `node_modules`.
 
@@ -46,7 +46,7 @@ The `typeclaw` you just ran is the one from your repo. When `init` runs from a l
 **3. Start the agent and iterate:**
 
 ```sh
-typeclaw start    # builds the dev image (oven/bun:1.4.5-slim base) and runs the container
+typeclaw start    # builds the dev image (oven/bun:1.5.0-slim base) and runs the container
 typeclaw tui      # attach a TUI to the running agent
 ```
 
@@ -78,7 +78,9 @@ bun run lint
 bun run format
 ```
 
-CI runs the same three commands plus `bun test --parallel`. Run the tests locally too — most of them don't need Docker:
+CI runs typecheck, `bun lint --no-script --type-aware`, and `bun fmt --no-script --check .` before `bun test --parallel`. The root and docs projects use Bun's native lint and formatter with their existing `.oxlintrc.json` and `.oxfmtrc.json` settings. Pass `--type-aware` on the command line because Bun rejects `options.typeAware` in nested configs. The local `format` script writes changes; CI only checks them.
+
+Run the tests locally too — most of them don't need Docker:
 
 ```sh
 bun run test                  # only the tests impacted by your changes
@@ -86,7 +88,7 @@ bun run test --full           # everything
 bun run test src/init         # arguments go straight to `bun test`, unfiltered
 ```
 
-`bun run test` compares your working tree, including uncommitted and untracked files, with the merge-base of `origin/main`. It selects a test when a changed module reaches it through imports, or through a path the test names to spawn or read. A change to any other test input (config, lockfile, fixtures, skill Markdown), a deleted module, or a change that reaches the test preload runs everything. Changes under `docs/` and `.github/`, root Markdown, and the lint and format configs run nothing. CI always runs everything, so reach for `--full` before pushing if you suspect the selection missed something.
+`bun run test` compares your working tree, including uncommitted and untracked files, with the merge-base of `origin/main`. It selects a test when a changed module reaches it through imports, or through a path the test names to spawn or read. Changes to either project's lint or format config or `docs/package.json` select the native tool tests. Other changes under `docs/` and `.github/` and root Markdown run nothing. A change to any other test input (config, lockfile, fixtures, skill Markdown), a deleted module, or a change that reaches the test preload runs everything. CI always runs everything, so reach for `--full` before pushing if you suspect the selection missed something.
 
 A handful of tests in `src/init/` shell out to a real `bun install` and take 4-5s each; that's normal. CI uses `--timeout 30000` for the same reason — keep yours at the default unless you see false negatives.
 

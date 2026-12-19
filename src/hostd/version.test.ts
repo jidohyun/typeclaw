@@ -187,6 +187,14 @@ describe('UNVERSIONED_SENTINEL', () => {
 })
 
 describe('hostBunVersionWarning', () => {
+  test('the runtime we recommend matches the Bun pinned for CI and release builds', async () => {
+    for (const workflow of ['ci', 'base-image', 'release']) {
+      const yaml = await Bun.file(join(import.meta.dir, `../../.github/workflows/${workflow}.yml`)).text()
+      const pins = [...yaml.matchAll(/^\s*bun-version:\s*(\S+)/gm)].map((match) => match[1])
+      expect([...new Set(pins)], workflow).toEqual([TESTED_BUN_VERSION])
+    }
+  })
+
   test('warns on a host Bun older than the tested version', () => {
     expect(hostBunVersionWarning('1.3.14')).toContain('bun upgrade')
   })

@@ -9,10 +9,10 @@ export default function Layout({ children }: { children: ReactNode }) {
     <DocsLayout
       tree={source.getPageTree()}
       {...baseOptions}
+      tabs={false}
       sidebar={{
         enabled: true,
         prefetch: true,
-        tabs: false,
       }}
     >
       {children}

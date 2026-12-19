@@ -5614,7 +5614,13 @@ describe('ChannelRouter waiting reaction account continuity', () => {
     const recordDirectory = join(dir, 'channels', 'waiting-reactions')
     const files = await readdir(recordDirectory)
     const record = JSON.parse(
-      await readFile(join(recordDirectory, files.find((name) => name.endsWith('.json'))!), 'utf8'),
+      await readFile(
+        join(
+          recordDirectory,
+          files.find((name) => name.endsWith('.json'))!,
+        ),
+        'utf8',
+      ),
     )
     expect(record.prepared.accountIdentity).toBe('A')
     // Reload must transfer the queued owner rather than add as replacement B.
@@ -5625,7 +5631,13 @@ describe('ChannelRouter waiting reaction account continuity', () => {
       expect([...actors]).toEqual(['A'])
       expect(addedActors).toEqual(['A'])
       const retained = JSON.parse(
-        await readFile(join(recordDirectory, files.find((name) => name.endsWith('.json'))!), 'utf8'),
+        await readFile(
+          join(
+            recordDirectory,
+            files.find((name) => name.endsWith('.json'))!,
+          ),
+          'utf8',
+        ),
       )
       expect(retained.prepared.accountIdentity).toBe('A')
       expect(retained.owners).toEqual(record.owners)

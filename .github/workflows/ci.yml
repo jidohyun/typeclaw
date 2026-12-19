@@ -61,9 +61,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-1.4.5-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-bun-1.5.0-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.4.5-
+            ${{ runner.os }}-bun-1.5.0-
 
       - name: Install dependencies
         # GitHub tarball deps (e.g. libsignal-node, pinned via @whiskeysockets/baileys)
@@ -88,10 +88,10 @@ jobs:
         run: bun run typecheck
 
       - name: Lint
-        run: bun run lint
+        run: bun lint --no-script --type-aware
 
       - name: Format check
-        run: bun run format:check
+        run: bun fmt --no-script --check .
 
       - name: Verify packed plugin SDK
         run: bun run check:plugin-sdk
@@ -199,9 +199,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-1.4.5-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-bun-1.5.0-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.4.5-
+            ${{ runner.os }}-bun-1.5.0-
 
       - name: Install dependencies
         shell: bash
@@ -286,9 +286,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-1.4.5-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-bun-1.5.0-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.4.5-
+            ${{ runner.os }}-bun-1.5.0-
 
       - name: Install dependencies
         # GitHub tarball deps (e.g. libsignal-node, pinned via @whiskeysockets/baileys)
@@ -313,10 +313,10 @@ jobs:
         run: bun run typecheck
 
       - name: Lint
-        run: bun run lint
+        run: bun lint --no-script --type-aware
 
       - name: Format check
-        run: bun run format:check
+        run: bun fmt --no-script --check .
 
       - name: Verify packed plugin SDK
         run: bun run check:plugin-sdk

@@ -40,7 +40,7 @@ function literalArgs(command: string): string[] {
   const input = command.trim().replace(/\\\r?\n/g, '')
   const args: string[] = []
   const word = /(?:'[^']*'|"(?:\\["\\$`]|[^"\\$`])*"|\\[^\r\n]|[^ \t\r\n'"\\;&|<>()`${}*?[\]])+/y
-  for (let i = 0; i < input.length; ) {
+  for (let i = 0; i < input.length;) {
     if (input[i] === ' ' || input[i] === '\t') {
       i++
       continue

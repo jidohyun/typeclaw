@@ -319,13 +319,16 @@ for (const platform of ['native', 'win32'] as const) {
       const handle = coordinator.acquire(req)
       await handle.ready
       const journalDir = join(agentDir, 'channels', 'waiting-reactions')
-      const journal = join(journalDir, readdirSync(journalDir).find((name) => name.endsWith('.json'))!)
+      const journal = join(
+        journalDir,
+        readdirSync(journalDir).find((name) => name.endsWith('.json'))!,
+      )
       const read = filesystem.readFileSync
       let advanced = false
       let advancedGeneration = 0
       // The final journal read follows file fsync, rename, and any required directory fsync.
       // A file-fsync hook sees the old journal before rename; Windows has no later directory fsync.
-      spyOn(filesystem, 'readFileSync').mockImplementation(((path, options) => {
+      spyOn(filesystem, 'readFileSync').mockImplementation(((...[path, options]: Parameters<typeof read>) => {
         const content = read(path, options)
         if (advanced || path !== journal || typeof content !== 'string') return content
         const record = JSON.parse(content)

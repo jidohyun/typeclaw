@@ -67,6 +67,21 @@ describe('selectImpactedTests', () => {
     expect(selectImpactedTests(changed, [], graph)).toEqual({ mode: 'files', files: [] })
   })
 
+  test('selects the native tool checks for either project’s lint and format settings', () => {
+    for (const config of [
+      '.oxlintrc.json',
+      '.oxfmtrc.json',
+      'docs/.oxlintrc.json',
+      'docs/.oxfmtrc.json',
+      'docs/package.json',
+    ]) {
+      expect(selectImpactedTests([config], [], graph)).toEqual({
+        mode: 'files',
+        files: ['scripts/native-tools.test.ts'],
+      })
+    }
+  })
+
   test.each(['package.json', 'bun.lock', 'bunfig.toml', 'src/skills/a/SKILL.md', 'src/x/__fixtures__/a.txt'])(
     'runs everything when non-module input %s changes',
     (file) => {

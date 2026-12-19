@@ -317,6 +317,7 @@ export const KNOWN_PROVIDERS = {
           supportsAdditionalTools: true,
           supportsToolSearch: true,
           supportsMidConvoSystemMessages: true,
+          supportsMidConvoEffort: true,
         },
       },
       'gpt-6-luna': {
@@ -344,6 +345,7 @@ export const KNOWN_PROVIDERS = {
           supportsAdditionalTools: true,
           supportsToolSearch: true,
           supportsMidConvoSystemMessages: true,
+          supportsMidConvoEffort: true,
         },
       },
       // Terra's Codex context window is pi-ai 1.5.0's catalog value.
@@ -378,6 +380,7 @@ export const KNOWN_PROVIDERS = {
           supportsAdditionalTools: true,
           supportsToolSearch: true,
           supportsMidConvoSystemMessages: true,
+          supportsMidConvoEffort: true,
         },
       },
     },

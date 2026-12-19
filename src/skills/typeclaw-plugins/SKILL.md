@@ -55,8 +55,8 @@ That's it. No manifest. No `name`. No `version`. The plugin's name is **derived*
 `definePlugin` infers `TConfig` from the literal `configSchema`. **You never write the generic.**
 
 ```ts
-import { z } from 'zod'
 import { definePlugin, defineTool } from 'typeclaw/plugin'
+import { z } from 'zod'
 
 export default definePlugin({
   configSchema: z.object({
@@ -435,8 +435,8 @@ If your content varies per session, **append**. If it's stable across sessions, 
 A plugin can register top-level CLI commands invocable as `typeclaw <name>` from any shell sitting in the agent folder. **Unlike every other contribution in §5, `commands` is declared by-value on `definePlugin(...)`, NOT inside the factory return.** This is so the host-stage CLI can dispatch commands without booting the plugin runtime (no `bun install`, no factory, no engine spin-up just to print `--help`).
 
 ```ts
-import { z } from 'zod'
 import { definePlugin } from 'typeclaw/plugin'
+import { z } from 'zod'
 
 export default definePlugin({
   commands: {
@@ -457,9 +457,7 @@ export default definePlugin({
       },
     },
   },
-  plugin: async (ctx) => ({
-    /* tools, hooks, cron, ... */
-  }),
+  plugin: async (ctx) => ({/* tools, hooks, cron, ... */}),
 })
 ```
 
@@ -638,9 +636,7 @@ export default definePlugin({
   permissions: [PUBLISH_PERMISSION],
   plugin: async (pluginContext) => ({
     tools: {
-      standup_publish: defineTool({
-        /* ... */
-      }),
+      standup_publish: defineTool({/* ... */}),
     },
     hooks: {
       'tool.before': (event) => {
@@ -773,9 +769,7 @@ import { something } from '@earendil-works/pi-coding-agent'
 // WRONG — throws "called before boot completed"
 plugin: async (ctx) => {
   await ctx.spawnSubagent('worker', {}) // TOO EARLY
-  return {
-    /* ... */
-  }
+  return {/* ... */}
 }
 ```
 
@@ -784,9 +778,7 @@ plugin: async (ctx) => {
 plugin: async (ctx) => ({
   hooks: {
     'session.idle': async () => {
-      await ctx.spawnSubagent('worker', {
-        /* ... */
-      }) // OK after boot
+      await ctx.spawnSubagent('worker', {/* ... */}) // OK after boot
     },
   },
 })
@@ -916,7 +908,6 @@ If you find yourself wanting any of these, the design has gone wrong somewhere �
 ## 11. Quick Reference Card
 
 ```ts
-import { z } from 'zod'
 import {
   definePlugin, // wrap module
   defineTool, // (optional, identity helper for type inference)
@@ -941,18 +932,15 @@ import {
   type SessionPromptEvent,
   type ToolBeforeEvent,
 } from 'typeclaw/plugin'
+import { z } from 'zod'
 ```
 
 **Plugin shape**:
 
 ```ts
 export default definePlugin({
-  configSchema: z.object({
-    /* ... */
-  }), // optional
-  commands: {
-    /* name: { surface, run, args?, ... } */
-  }, // optional, declared BY-VALUE (not inside factory)
+  configSchema: z.object({/* ... */}), // optional
+  commands: {/* name: { surface, run, args?, ... } */}, // optional, declared BY-VALUE (not inside factory)
   permissions: ['myplugin.write.x'], // optional; declares only — grant it in roles.<role>.permissions[] in typeclaw.json or nobody has it
   plugin: async (ctx) => ({
     // required
