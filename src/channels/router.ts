@@ -1024,8 +1024,7 @@ function selectTurnReminders(pending: PendingSystemReminder[], trigger: QueuedIn
     // Finish an in-progress watch retry before unrelated queued work. Fresh
     // verdicts can share a prompt only within a contiguous requester group.
     const queued = []
-    if (!first.watchInput)
-      queued.push(first) // A retry or child completion owns only its own work.
+    if (!first.watchInput) queued.push(first) // A retry or child completion owns only its own work.
     else
       for (const reminder of pending) {
         if (
@@ -7609,9 +7608,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       // channel_react tool, and neither should have to wrap it in try/catch. A
       // throw is converted to a transient failure result so every caller gets a
       // uniform { ok: false } instead of an exception.
-      const result = await cb(req).catch(
-        (err): ReactionResult => ({ ok: false, error: describeError(err), code: 'transient' }),
-      )
+      const result = await cb(req).catch((err): ReactionResult => ({
+        ok: false,
+        error: describeError(err),
+        code: 'transient',
+      }))
       if (result.ok) return result
       lastError = result
     }
@@ -7665,9 +7666,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     }
     let lastError: ReactionResult | undefined
     for (const cb of Array.from(callbacks)) {
-      const result = await cb(req).catch(
-        (err): ReactionResult => ({ ok: false, error: describeError(err), code: 'transient' }),
-      )
+      const result = await cb(req).catch((err): ReactionResult => ({
+        ok: false,
+        error: describeError(err),
+        code: 'transient',
+      }))
       if (result.ok) return result
       lastError = result
     }
@@ -7702,9 +7705,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
   }
   const removeOwnReaction = async (req: RemoveOwnReactionRequest): Promise<RemoveOwnReactionResult> => {
     for (const cb of removeOwnReactionCallbacks.get(req.adapter) ?? []) {
-      const result = await cb(req).catch(
-        (): RemoveOwnReactionResult => ({ ok: false, code: 'transient', error: 'own reaction cleanup failed' }),
-      )
+      const result = await cb(req).catch((): RemoveOwnReactionResult => ({
+        ok: false,
+        code: 'transient',
+        error: 'own reaction cleanup failed',
+      }))
       if (result.ok || result.code !== 'unsupported') return result
     }
     return { ok: false, code: 'unsupported', error: 'own reaction cleanup unsupported' }
@@ -8150,9 +8155,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
         code: 'unsupported',
       }
     }
-    return await resolver(req).catch(
-      (err): ReviewThreadResolveResult => ({ ok: false, error: describeError(err), code: 'transient' }),
-    )
+    return await resolver(req).catch((err): ReviewThreadResolveResult => ({
+      ok: false,
+      error: describeError(err),
+      code: 'transient',
+    }))
   }
 
   const registerReviewStateResolver = (adapter: ChannelKey['adapter'], resolver: ReviewStateResolver): void => {
@@ -8170,9 +8177,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
     if (resolver === undefined) {
       return { ok: false, error: `adapter "${req.adapter}" does not support review-state lookup`, code: 'unsupported' }
     }
-    return await resolver(req).catch(
-      (err): ReviewStateResult => ({ ok: false, error: describeError(err), code: 'transient' }),
-    )
+    return await resolver(req).catch((err): ReviewStateResult => ({
+      ok: false,
+      error: describeError(err),
+      code: 'transient',
+    }))
   }
 
   const registerReviewSubmitter = (adapter: ChannelKey['adapter'], submitter: ReviewSubmitter): void => {
@@ -8228,9 +8237,11 @@ export function createChannelRouter(options: CreateChannelRouterOptions): Channe
       }
       return { ok: false, error: 'original channel account identity changed', code: 'permission-denied' }
     }
-    return await submitter({ ...req, expectedAccountIdentity }).catch(
-      (err): SubmitReviewResult => ({ ok: false, error: describeError(err), code: 'transient' }),
-    )
+    return await submitter({ ...req, expectedAccountIdentity }).catch((err): SubmitReviewResult => ({
+      ok: false,
+      error: describeError(err),
+      code: 'transient',
+    }))
   }
 
   const lookupInboundAttachment = (args: ChannelKey & { id: number; ref?: string }): InboundAttachment | null => {

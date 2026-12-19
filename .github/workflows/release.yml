@@ -54,7 +54,7 @@ jobs:
           # to resolve the version, which intermittently 401s under GHA
           # token contention; a pinned version skips that lookup and goes
           # straight to the release download URL.
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - uses: actions/setup-node@v4
         with:
@@ -86,10 +86,10 @@ jobs:
         run: bun run typecheck
 
       - name: Lint
-        run: bun run lint
+        run: bun lint --no-script --type-aware
 
       - name: Format check
-        run: bun run format:check
+        run: bun fmt --no-script --check .
 
       - name: Verify packed plugin SDK
         run: bun run check:plugin-sdk
@@ -441,7 +441,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - uses: actions/setup-node@v4
         with:

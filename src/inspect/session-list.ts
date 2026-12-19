@@ -125,17 +125,15 @@ export function mergeLiveSessions(
   const onDisk = opts.onDiskSessionIds ?? new Set(disk.map((s) => s.sessionId))
   const liveOnly = live
     .filter((l) => !onDisk.has(l.sessionId))
-    .map(
-      (l): SessionSummary => ({
-        sessionId: l.sessionId,
-        sessionFile: '',
-        basename: '',
-        mtimeMs: l.registeredAtMs,
-        origin: l.origin,
-        firstPrompt: null,
-        live: true,
-      }),
-    )
+    .map((l): SessionSummary => ({
+      sessionId: l.sessionId,
+      sessionFile: '',
+      basename: '',
+      mtimeMs: l.registeredAtMs,
+      origin: l.origin,
+      firstPrompt: null,
+      live: true,
+    }))
   const merged = [...liveOnly, ...disk].sort((a, b) => b.mtimeMs - a.mtimeMs)
   return opts.limit !== undefined ? merged.slice(0, opts.limit) : merged
 }

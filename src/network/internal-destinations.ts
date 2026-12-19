@@ -241,7 +241,7 @@ function formatAddress(address: ParsedAddress): string {
   const hextets = Array.from({ length: 8 }, (_, index) => Number((address.value >> BigInt((7 - index) * 16)) & 0xffffn))
   let bestStart = -1
   let bestLength = 0
-  for (let start = 0; start < hextets.length; ) {
+  for (let start = 0; start < hextets.length;) {
     if (hextets[start] !== 0) {
       start++
       continue

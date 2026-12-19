@@ -25,7 +25,8 @@ const MODULE_ROOTS = ['src/', 'scripts/']
 // Verified not to be read by any test. Everything else that is not a module,
 // including the skill Markdown under src/, may be a test input.
 const NON_INPUT_DIRECTORIES = ['docs/', '.github/']
-const NON_INPUT_FILES = new Set(['LICENSE', '.gitattributes', '.oxlintrc.json', '.oxfmtrc.json'])
+const NON_INPUT_FILES = new Set(['LICENSE', '.gitattributes'])
+const NATIVE_TOOL_CONFIG = /^(?:docs\/)?\.ox(?:lint|fmt)rc\.json$/
 // A path in a string, such as './worker.ts', '../cli/index', or 'src/cli/index.ts'.
 const PATH_LITERAL = /(?:\.{1,2}\/[\w@./-]+|[\w@./-]+\.(?:[cm]?[jt]s|[jt]sx))(?![\w/-])/g
 // `join(import.meta.dir, '..', 'plugin', 'index.ts')` spreads one path over several strings.
@@ -43,6 +44,10 @@ export function selectImpactedTests(
   const changedModules: string[] = []
 
   for (const file of changedFiles) {
+    if (file === 'docs/package.json' || NATIVE_TOOL_CONFIG.test(file)) {
+      changedModules.push('scripts/native-tools.test.ts')
+      continue
+    }
     if (isNonInput(file)) continue
     if (!MODULE_FILE.test(file)) return { mode: 'full', reason: `${file} is not a module` }
     if (existing.has(file)) changedModules.push(file)

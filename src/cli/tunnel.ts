@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-import { select, text, password, isCancel, cancel, log } from '@clack/prompts'
+import { select, text, password, type CANCEL_SYMBOL, isCancel, cancel, log } from '@clack/prompts'
 import { defineCommand } from 'citty'
 
 import { loadConfigSync, parseConfigJson, validateConfig } from '@/config'
@@ -55,25 +55,25 @@ export type TextValidator = (value: string) => string | undefined
 export type TunnelSetField = 'provider' | 'externalUrl' | 'hostname' | 'tokenEnv' | 'upstreamPort'
 
 export type TunnelPrompts = {
-  selectProvider: () => Promise<TunnelProvider | symbol>
-  selectOwner: () => Promise<'channel' | 'manual' | symbol>
+  selectProvider: () => Promise<TunnelProvider | typeof CANCEL_SYMBOL>
+  selectOwner: () => Promise<'channel' | 'manual' | typeof CANCEL_SYMBOL>
   // Only `runTunnelSetFlow` uses this; `runTunnelAddFlow` callers can omit it.
   selectSetField?: (
     choices: readonly { value: TunnelSetField; label: string; hint?: string }[],
-  ) => Promise<TunnelSetField | symbol>
+  ) => Promise<TunnelSetField | typeof CANCEL_SYMBOL>
   // Only `runTunnelSetFlow` uses this when the positional `name` is omitted
   // and more than one tunnel is configured. Optional so existing callers
   // (especially `runTunnelAddFlow` tests) don't have to stub it.
   selectExistingTunnel?: (
     choices: readonly { value: string; label: string; hint?: string }[],
-  ) => Promise<string | symbol>
-  text: (message: string, validate?: TextValidator) => Promise<string | symbol>
+  ) => Promise<string | typeof CANCEL_SYMBOL>
+  text: (message: string, validate?: TextValidator) => Promise<string | typeof CANCEL_SYMBOL>
   // Only fires when the user picks `cloudflare-named` AND the resolved
   // `tokenEnv` is missing from the agent's `.env`. Optional so existing
   // callers/tests don't have to stub it; flows that need it but don't get
   // one fall back to skipping the token write (the user can still set
   // `.env` by hand). Same compat pattern as `selectSetField`.
-  password?: (message: string, validate?: TextValidator) => Promise<string | symbol>
+  password?: (message: string, validate?: TextValidator) => Promise<string | typeof CANCEL_SYMBOL>
 }
 
 const DEFAULT_TUNNEL_TOKEN_ENV = 'CLOUDFLARE_TUNNEL_TOKEN'

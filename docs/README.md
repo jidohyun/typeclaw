@@ -107,7 +107,7 @@ docs/
 
 ## Pre-commit
 
-This folder uses the same `oxlint` + `oxfmt` setup as the parent repo:
+This folder uses the same native `bun lint --no-script --type-aware` and `bun fmt --no-script` commands as the parent repo (Bun ≥ 1.5.0):
 
 ```sh
 bun run lint

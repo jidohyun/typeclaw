@@ -93,7 +93,7 @@ Memory loop and subagent architecture are covered in detail in the [Internals do
 bun add -g typeclaw
 ```
 
-Requires Bun ≥ 1.1 and Docker (or OrbStack) on the host.
+Requires Bun ≥ 1.5.0 and Docker (or OrbStack) on the host.
 
 ## Quickstart
 

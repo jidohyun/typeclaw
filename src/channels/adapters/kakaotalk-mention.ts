@@ -21,7 +21,7 @@ export function resolveKakaoMentions(text: string, members: readonly KakaoMember
   const intendedWinners = atPositions(text).map((i) => longestTagAt(text, i, allNames))
   const requested = new Set(intendedWinners.filter((n): n is string => n !== undefined && idByName.get(n) !== null))
 
-  for (let changed = true; changed; ) {
+  for (let changed = true; changed;) {
     changed = false
     atPositions(text).forEach((i, k) => {
       const sdkWinner = longestTagAt(text, i, [...requested])

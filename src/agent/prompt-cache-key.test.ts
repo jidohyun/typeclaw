@@ -211,8 +211,11 @@ describe('session requests', () => {
   test('codex requests carry the system prompt as a leading developer input item', async () => {
     const probe = await capturePromptCacheKey({ kind: 'subagent', subagent: 'reviewer', parentSessionId: 'a' }, codex)
 
-    expect(probe.body?.instructions).toBe('You are a helpful assistant.')
-    expect((probe.body?.input as unknown[])[0]).toEqual({ role: 'developer', content: 'probe' })
+    expect(probe.body).not.toHaveProperty('instructions')
+    expect(probe.body?.input).toEqual([
+      { role: 'developer', content: 'probe' },
+      { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+    ])
   })
 
   test('non-codex requests keep top-level instructions and their input untouched', async () => {

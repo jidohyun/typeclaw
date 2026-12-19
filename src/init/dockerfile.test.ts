@@ -454,9 +454,9 @@ describe('transformers native-deps layer (sharp + onnxruntime linux binaries)', 
     const out = buildDockerfile()
     expect(out).toContain('bun add')
     expect(out).toContain('@huggingface/transformers')
-    expect(out).toContain('sharp@0.34.5')
-    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.34.5"')
-    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.2.4"')
+    expect(out).toContain('sharp@0.35.6')
+    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.35.6"')
+    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.3.5"')
   })
 
   test('layer resolves SHARP_ARCH from the real install arch via `uname -m` (aarch64/arm64 -> arm64, x86_64/amd64 -> x64), failing closed on unknown machines — NOT from the build arg `$TARGETARCH`, whose `:-amd64` default silently seeded x64 sharp packages on arm64 hosts built without buildx and crashed `typeclaw --help` with "Could not load the sharp module using the linux-arm64 runtime"', () => {
@@ -475,25 +475,36 @@ describe('transformers native-deps layer (sharp + onnxruntime linux binaries)', 
   test('versioned (base-image) form installs the same native-deps set — drift guard so GHCR-base agents whose base image predates this fix still get linux sharp binaries seeded by the per-agent layer', () => {
     const out = buildDockerfile(dockerfileSchema.parse({}), { baseImageVersion: '0.1.1' })
     expect(out).toContain('@huggingface/transformers')
-    expect(out).toContain('sharp@0.34.5')
-    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.34.5"')
-    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.2.4"')
+    expect(out).toContain('sharp@0.35.6')
+    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.35.6"')
+    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.3.5"')
   })
 
   test('base Dockerfile installs the native-deps layer too — future base images are self-contained so a fresh GHCR-base agent does not depend on the per-agent layer to avoid the sharp crash', () => {
     const out = buildBaseDockerfile()
     expect(out).toContain('@huggingface/transformers')
-    expect(out).toContain('sharp@0.34.5')
-    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.34.5"')
-    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.2.4"')
+    expect(out).toContain('sharp@0.35.6')
+    expect(out).toContain('"@img/sharp-linux-${SHARP_ARCH}@0.35.6"')
+    expect(out).toContain('"@img/sharp-libvips-linux-${SHARP_ARCH}@1.3.5"')
   })
 
-  test('sharp and its libvips platform package are pinned to the same versions @huggingface/transformers@4.2.0 resolves (0.34.5 / 1.2.4) — mismatched sharp/libvips platform packages are a known load-time failure mode', () => {
+  test('sharp and its libvips platform package are pinned to the same versions @huggingface/transformers@4.3.2 resolves (0.35.6 / 1.3.5) — mismatched sharp/libvips platform packages are a known load-time failure mode', () => {
     const out = buildDockerfile()
     const sharpVersions = out.match(/@img\/sharp-linux-\$\{SHARP_ARCH\}@(\S+?)"/)
     const libvipsVersions = out.match(/@img\/sharp-libvips-linux-\$\{SHARP_ARCH\}@(\S+?)"/)
-    expect(sharpVersions?.[1]).toBe('0.34.5')
-    expect(libvipsVersions?.[1]).toBe('1.2.4')
+    expect(sharpVersions?.[1]).toBe('0.35.6')
+    expect(libvipsVersions?.[1]).toBe('1.3.5')
+
+    const { packages } = Bun.JSONC.parse(readFileSync(join(import.meta.dir, '../../bun.lock'), 'utf8')) as {
+      packages: Record<string, [string, ...unknown[]]>
+    }
+    expect(packages.sharp?.[0]).toBe(`sharp@${sharpVersions?.[1]}`)
+    for (const arch of ['arm64', 'x64']) {
+      const sharp = `@img/sharp-linux-${arch}`
+      const libvips = `@img/sharp-libvips-linux-${arch}`
+      expect(packages[sharp]?.[0]).toBe(`${sharp}@${sharpVersions?.[1]}`)
+      expect(packages[libvips]?.[0]).toBe(`${libvips}@${libvipsVersions?.[1]}`)
+    }
   })
 
   // The Layer 7 `bun add` runs at WORKDIR / with no project lockfile, so the
@@ -548,7 +559,7 @@ describe('transformers native-deps layer (sharp + onnxruntime linux binaries)', 
   ] as const) {
     test(`${label} form installs the native deps from / (unmasked by the /agent bind mount) and restores WORKDIR /agent`, () => {
       const out = render()
-      const installIdx = out.indexOf('@img/sharp-libvips-linux-${SHARP_ARCH}@1.2.4')
+      const installIdx = out.indexOf('@img/sharp-libvips-linux-${SHARP_ARCH}@1.3.5')
       expect(installIdx).toBeGreaterThan(-1)
 
       const beforeInstall = out.slice(0, installIdx)
